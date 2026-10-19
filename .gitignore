@@ -1,7 +1,12 @@
 # Docker volume
 /docker/data
+/thirdparty
 __pycache__
 .txt
 .TXT
 .vscode
 .venv
+.pixi
+.pytest_cache
+log
+src/snookerbot/legacy

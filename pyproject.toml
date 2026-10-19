@@ -1,13 +1,82 @@
+[project]
+name = "core-workspace"
+version = "0.1.0"
+requires-python = ">=3.12"
+authors = [
+    { name = "Alessio Rimoldi", email = "arimoldi@ethz.ch" },
+]
+
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+# Isaac Sim / Omniverse wheels are only published for manylinux_2_35
+platforms = [{ name = "linux-64-glibc-2-35", platform = "linux-64", glibc = "2.35" }]
+
+[tool.pixi.dependencies]
+python = "3.12.*"
+git="*"
+
+[tool.pixi.pypi-dependencies]
+empy = "*"
+lark = "*"
+numpy = "*"
+catkin_pkg = "*"
+mlflow = "*"
+redis = "*"
+tqdm = "*"
+imageio = "*"
+imageio-ffmpeg = "*"
+onnx = "*"
+onnxruntime = "*"
+onnxscript = "*"
+isaaclab = { version = "==3.0.0", extras = ["isaacsim"] }
+mujoco = "*"
+tinyobjloader = "==2.0.0rc13"  # pre-release pinned by isaacsim-core; must be explicit to allow it
+pytest = "*"
+
+# Separate environment for the pooltool reference simulator (test fixtures only), so its
+# dependencies cannot disturb the Isaac environment. Installed from GitHub main: the PyPI
+# release lacks code we compare against. The commit is pinned so fixtures are reproducible.
+[tool.pixi.feature.oracle.dependencies]
+python = "3.12.*"
+
+[tool.pixi.feature.oracle.pypi-dependencies]
+pooltool-billiards = { git = "https://github.com/ekiefl/pooltool.git", rev = "f4555eee34bd8aa5c7a34f1c228c74bc70985d8a" }
+
+[tool.pixi.environments]
+oracle = { features = ["oracle"], no-default-feature = true }
+
+[tool.pixi.pypi-options]
+index-strategy = "unsafe-best-match"
+extra-index-urls = ["https://pypi.nvidia.com"]
+
+[tool.pixi.pypi-options.dependency-overrides]
+urllib3 = ">=2.8.0"
+
+
+[tool.pixi.tasks]
+fetch-robot-descriptions = "bash scripts/fetch_robot_descriptions.sh"
+
+# Tools
+[tool.pytest.ini_options]
+testpaths = ["src/snookerbot/snooker_physics/test"]
+pythonpath = ["src/snookerbot/snooker_physics"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+extend-exclude = ["src/snookerbot/legacy"]  # ROS1 / Python 2 reference code
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "SIM"]
 ignore = ["E501"]  # line length handled by black
 
+[tool.ruff.lint.per-file-ignores]
+# Physics notation (R, T) and constructs Warp kernels need: `int(0)` declares a mutable
+# variable, and kernels support neither tuple membership tests nor conditional expressions.
+"src/snookerbot/snooker_physics/**" = ["N803", "N806", "N812", "UP018", "SIM102", "SIM108", "SIM109"]
+
 [tool.ruff.lint.isort]
-known-first-party = ["core_rl"]
+known-first-party = ["core_rl", "snooker_physics"]
 
 [tool.black]
 line-length = 120
