@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<!-- The snooker table as one fixed link, made of the collision primitives in config/collision.yaml
+     (fitted around the legacy 3D model by snooker_physics/tools/fit_table_collision.py). The link
+     frame is the table frame of snooker_physics/table.py: centre of the playing area on the bed
+     surface, x across, y from the baulk to the top cushion, z up. The visual is the same primitives;
+     the textured model is usd/snooker_table.usd. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- One <visual> and one <collision> per primitive; xacro has no loops, so this recurses over the list. -->
+  <xacro:macro name="snooker_table_primitives" params="items">
+    <xacro:if value="${len(items) > 0}">
+      <xacro:property name="p" value="${items[0]}"/>
+      <xacro:property name="geometry_xml">
+        <xacro:if value="${p['type'] == 'box'}">
+          <box size="${p['size'][0]} ${p['size'][1]} ${p['size'][2]}"/>
+        </xacro:if>
+        <xacro:if value="${p['type'] == 'cylinder'}">
+          <cylinder radius="${p['radius']}" length="${p['length']}"/>
+        </xacro:if>
+      </xacro:property>
+      <visual name="${p['name']}">
+        <origin xyz="${p['xyz'][0]} ${p['xyz'][1]} ${p['xyz'][2]}" rpy="0 0 0"/>
+        <geometry><xacro:insert_block name="geometry_xml"/></geometry>
+        <material name="table_wood"><color rgba="0.36 0.2 0.08 1"/></material>
+      </visual>
+      <collision name="${p['name']}">
+        <origin xyz="${p['xyz'][0]} ${p['xyz'][1]} ${p['xyz'][2]}" rpy="0 0 0"/>
+        <geometry><xacro:insert_block name="geometry_xml"/></geometry>
+      </collision>
+      <xacro:snooker_table_primitives items="${items[1:]}"/>
+    </xacro:if>
+  </xacro:macro>
+
+  <xacro:macro name="snooker_table" params="name:=snooker_table">
+    <xacro:property name="collision_cfg"
+                    value="${xacro.load_yaml('$(find snooker_table_description)/config/collision.yaml')}"/>
+    <link name="${name}">
+      <xacro:snooker_table_primitives items="${collision_cfg['primitives']}"/>
+    </link>
+  </xacro:macro>
+</robot>

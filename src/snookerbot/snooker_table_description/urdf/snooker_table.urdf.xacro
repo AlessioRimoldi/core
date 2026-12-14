@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<!-- The snooker table on its own, e.g. for RViz or as a fixed obstacle. -->
+<robot name="snooker_table" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="$(find snooker_table_description)/urdf/snooker_table.xacro"/>
+  <xacro:snooker_table/>
+</robot>
