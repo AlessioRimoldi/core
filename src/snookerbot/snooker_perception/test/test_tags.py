@@ -1,4 +1,5 @@
 import numpy as np
+
 from snooker_perception.camera import CameraModel
 from snooker_perception.geometry import look_at, tag_corners
 from snooker_perception.tags import detect, marker_image, solve_pose

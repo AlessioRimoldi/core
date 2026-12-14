@@ -1,7 +1,7 @@
 """The table's 3D edges, as a prior for localising the camera.
 
-In the simulation they come from the rendered table model (models/snooker_table/snooker_table.glb, made
-by snooker_physics/tools/convert_table_mesh.py; table frame, bed top z = 0). Each visible part is a
+In the simulation they come from the rendered table model (snooker_table_description/meshes/snooker_table.glb,
+made by snooker_physics/tools/convert_table_mesh.py; table frame, bed top z = 0). Each visible part is a
 separate mesh, so the borders of these meshes are exactly the colour boundaries the camera sees:
 
 - bed cloth (pocket openings at cloth level; its border under the cushions is mostly hidden),
@@ -19,7 +19,11 @@ from pathlib import Path
 
 import numpy as np
 
-TABLE_GLB = Path(__file__).resolve().parents[4] / "models/snooker_table/snooker_table.glb"
+TABLE_GLB = Path(__file__).resolve().parents[2] / "snooker_table_description/meshes/snooker_table.glb"
+if not TABLE_GLB.exists():  # installed without --symlink-install
+    from ament_index_python.packages import get_package_share_directory
+
+    TABLE_GLB = Path(get_package_share_directory("snooker_table_description")) / "meshes" / "snooker_table.glb"
 PARTS = {"Mesh_007-mesh": "bed", "Mesh_002-mesh": "cushion", "Mesh_003-mesh_1": "rail", "Mesh_010-mesh": "plate"}
 MIN_Z = -0.005  # edges lower than this are under the bed or rails and never seen from above
 STEP = 0.005  # sampling along the edges [m]

@@ -1,5 +1,6 @@
 import cv2
 import numpy as np
+
 from snooker_perception.camera import CameraModel
 from snooker_perception.geometry import look_at
 from snooker_perception.localisation import localise
@@ -46,3 +47,31 @@ def test_edges_recover_the_pose_of_a_synthetic_table():
     # floor set by the drawing, not the solver (2026-11-27: 0.010 deg / 1.1 mm at 4x supersampling,
     # 0.009 deg / 0.87 mm at 8x; more iterations change nothing)
     assert dR < 0.02 and np.linalg.norm(res.c - c) < 0.002, (dR, np.linalg.norm(res.c - c))
+
+
+def test_refine_returns_a_consistent_pose_when_a_window_finds_no_edges(monkeypatch):
+    """A window that finds too few edges ends refine with the pose reached so far, marked as failed.
+
+    It used to return the latest rotation with the starting position, and no sigmas.
+    """
+    import snooker_perception.localisation as loc
+
+    cam = CameraModel.from_catalogue("imx540_colour", "kowa_lm8fc24m", 8.0)
+    rng = np.random.default_rng(0)
+    X = np.c_[rng.uniform(-0.5, 0.5, (300, 2)), rng.uniform(1.5, 2.5, 300)]
+    T = np.c_[rng.normal(size=(300, 2)), np.zeros(300)]
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    offsets = 0.5 + 0.05 * rng.standard_normal(300)
+
+    def edges_only_in_wide_windows(grey, uv, nrm, window, *args, **kwargs):
+        return offsets[: len(uv)], np.full(len(uv), window >= 12)
+
+    monkeypatch.setattr(loc, "search_edges", edges_only_in_wide_windows)
+    grey = np.zeros((10, 10))
+    R12, c12, n12, _ = loc.refine(cam, grey, X, T, np.eye(3), np.zeros(3), [12], iters=2)
+    R, c, n_in, rms = loc.refine(cam, grey, X, T, np.eye(3), np.zeros(3), [12, 8], iters=2)
+    assert n12 > 0 and n_in == 0 and np.isnan(rms)
+    assert loc.refine.last_cov == (np.inf, np.inf)
+    assert np.degrees(np.arccos(min(1.0, (np.trace(R) - 1) / 2))) > 1e-3  # the pose did move
+    np.testing.assert_allclose(R, R12, atol=1e-12)
+    np.testing.assert_allclose(c, c12, atol=1e-12)

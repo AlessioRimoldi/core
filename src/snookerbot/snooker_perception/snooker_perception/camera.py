@@ -16,6 +16,10 @@ import numpy as np
 import yaml
 
 CATALOGUE = Path(__file__).resolve().parents[1] / "config" / "cameras.yaml"
+if not CATALOGUE.exists():  # installed without --symlink-install: config/ is in the share directory
+    from ament_index_python.packages import get_package_share_directory
+
+    CATALOGUE = Path(get_package_share_directory("snooker_perception")) / "config" / "cameras.yaml"
 COC_PX = 2.0  # circle of confusion for depth of field [px]
 WAVELENGTH_UM = {"r": 0.61, "g": 0.535, "b": 0.465}  # band centres for diffraction
 

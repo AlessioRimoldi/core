@@ -21,7 +21,7 @@ sys.path[:0] = [str(ROOT), str(ROOT.parent / "snooker_physics")]
 
 from snooker_perception.camera import CameraModel  # noqa: E402
 from snooker_perception.detection import fit_centre, sphere_box  # noqa: E402
-from snooker_perception.sensor import expose  # noqa: E402
+from snooker_perception.sensor import auto_exposure, expose, illumination  # noqa: E402
 from snooker_perception.synthetic import sphere_image  # noqa: E402
 
 WHITE = [("r", 1), ("g", 1), ("b", 1)]
@@ -88,6 +88,24 @@ def load_view(path: Path):
     return d
 
 
+def exposed(cam: CameraModel, img: np.ndarray, exposure: float | None, rng) -> np.ndarray:
+    """Raw image of a render with the lens fall-off over this image or crop (a crop camera carries its own
+    principal point). exposure None: auto-exposure, which sees the darkened image.
+
+    The catalogue's fall-off curves are at full aperture; at the f-numbers used here a lens vignettes
+    less, so this is a pessimistic bound."""
+    falloff = illumination(cam, img.shape[:2])
+    if exposure is None:
+        exposure = auto_exposure(cam, img * falloff[..., None])
+    return expose(cam, img, exposure, rng, falloff=falloff)
+
+
+def rendered_camera(args, cal) -> CameraModel:
+    """The camera the views were rendered with; --sensor and --f-number replace the render's own."""
+    f_number = args.f_number if args.f_number is not None else float(cal["f_number"])
+    return CameraModel.from_catalogue(args.sensor or str(cal["sensor"]), str(cal["lens"]), f_number)
+
+
 def compose_view(cam: CameraModel, d) -> np.ndarray:
     """Full-resolution HDR: the 4x downscaled frame repeated, with the full-resolution crops pasted in."""
     full = np.repeat(np.repeat(d["low"].astype(np.float32), 4, 0), 4, 1)[: cam.height, : cam.width].copy()
@@ -138,21 +156,19 @@ def match(meas, uv_true, r_true):
 
 def run_aiming(args):
     from snooker_perception.detection import calibrate_palette, measure
-    from snooker_perception.sensor import auto_exposure
-
     from snooker_physics.table import TableSpec
 
     spec = TableSpec()
     files = sorted(args.renders.glob("aim_*.npz"))
     cal = load_view(args.renders / "calib.npz")
-    cam = CameraModel.from_catalogue(args.sensor or str(cal["sensor"]), str(cal["lens"]), args.f_number)
+    cam = rendered_camera(args, cal)
     focus = args.focus or cam.hyperfocal_m
     print(cam.summary())
     print(f"focus {focus:.2f} m: sharp {cam.depth_of_field_m(focus)[0]:.2f}-{min(cam.depth_of_field_m(focus)[1], 99):.2f} m; "
           f"{len(files)} views x {args.draws} noise draws")
     rng = np.random.default_rng(args.seed)
     hdr = compose_view(cam, cal)
-    raw = expose(cam, hdr, auto_exposure(cam, hdr), rng)
+    raw = exposed(cam, hdr, None, rng)
     pal = calibrate_palette(raw, cam, cal["Rwc"], cal["c"], cal["balls_xy"], list(cal["labels"]), spec, R)
     print("edge bands per colour:", {k: "".join(f"{b}{'+' if s > 0 else '-'}" for b, s in v) for k, v in pal.bands.items()})
     rows = []  # one per (view, draw, pose mode, object ball)
@@ -165,7 +181,7 @@ def run_aiming(args):
         uv_true = cam.project((np.c_[xy_true, np.full(len(xy_true), R)]), d["Rwc"], d["c"])[0]
         dist = np.linalg.norm(np.c_[xy_true, np.full(len(xy_true), R)] - d["c"], axis=1)
         for _ in range(args.draws):
-            raw = expose(cam, img, auto_exposure(cam, img), rng)
+            raw = exposed(cam, img, None, rng)
             for mode in ("true", "perturbed"):
                 Rwc, c = (d["Rwc"], d["c"]) if mode == "true" else perturb_pose(rng, d["Rwc"], d["c"], 0.1, 0.002)
                 meas = measure(raw, cam, Rwc, c, pal, spec, R)
@@ -199,12 +215,12 @@ def run_aiming(args):
                                      px_obj=float(np.linalg.norm(m[k].fit.uv - uv_true[k])),
                                      px_cue=float(np.linalg.norm(m[0].fit.uv - uv_true[0]))))
         print(f"{f.stem}: {sum(x is not None for x in m)}/{len(labels)} found", flush=True)
-    report_aiming(rows, det)
+    report_aiming(rows, det, cam.f_px)
     if args.save:
         np.save(args.save, rows, allow_pickle=True)
 
 
-def report_aiming(rows, det):
+def report_aiming(rows, det, f_px: float):
     import collections
 
     print(f"\ndetection (true pose): {det['found']}/{det['total']} balls found, {det['wrong_label']} wrong labels, "
@@ -226,7 +242,7 @@ def report_aiming(rows, det):
     table("L", "by cue-to-object distance", lambda x: f"{0.5 * np.floor(x / 0.5):.1f}-{0.5 * np.floor(x / 0.5) + 0.5:.1f} m")
     table("d_c", "by camera-to-cue-ball distance", lambda x: f"{x:.2f} m")
     table("elev", "by cue elevation", lambda x: f"{x:.0f} deg")
-    report_aimed([r for r in rows if r["mode"] == "true"])
+    report_aimed([r for r in rows if r["mode"] == "true"], f_px)
     for mode in ("true", "perturbed"):
         a = np.abs([r["rel_cam"] for r in rows if r["mode"] == mode])
         print(f"\nall, {mode} pose, cue frame: {len(a)} object balls; |e| <= 0.1 mm: {np.mean(a <= 0.1) * 100:.0f} %, "
@@ -302,14 +318,13 @@ def fuse_measurements(items, tol: float = 0.03):
 def run_planning(args):
     from snooker_perception.detection import calibrate_palette, measure
     from snooker_perception.geometry import backproject, view_covariance
-    from snooker_perception.sensor import auto_exposure, grey, grey8
+    from snooker_perception.sensor import grey, grey8
     from snooker_perception.tags import detect_refined, detector, solve_pose
-
     from snooker_physics.table import TableSpec
 
     spec = TableSpec()
     cal = load_view(args.renders / "calib.npz")
-    cam = CameraModel.from_catalogue(args.sensor or str(cal["sensor"]), str(cal["lens"]), args.f_number)
+    cam = rendered_camera(args, cal)
     print(cam.summary())
     if args.true_pose:
         print("true camera poses and exact intrinsics (detection only)")
@@ -319,7 +334,7 @@ def run_planning(args):
     rng = np.random.default_rng(args.seed)
     hdr = compose_view(cam, cal)
     fixed = fixed_exposure(cam, cal, hdr, args.light, args.exposure_ms) if args.light else None
-    pal = calibrate_palette(expose(cam, hdr, fixed or auto_exposure(cam, hdr), rng), cam, cal["Rwc"], cal["c"],
+    pal = calibrate_palette(exposed(cam, hdr, fixed, rng), cam, cal["Rwc"], cal["c"],
                             cal["balls_xy"], list(cal["labels"]), spec, R)
     det = detector("none")  # corners are refined on edge lines (tags.refine_corners)
     counts: dict = {}
@@ -342,7 +357,7 @@ def run_planning(args):
         for f in files:
             d = load_view(f)
             img = compose_view(cam, d)
-            raw = expose(cam, img, fixed or auto_exposure(cam, img), rng)
+            raw = exposed(cam, img, fixed, rng)
             g = grey(cam, raw)
             tags = detect_refined(g, grey8(cam, raw, g), det)
             summary["views"] += 1
@@ -445,24 +460,25 @@ def run_moving(args):
     it predicts compared with the truth."""
     sys.path.insert(0, str(Path(__file__).parent))
     from moving_shots import CONTACTS, EVENT_CODE, physics_index
+
     from snooker_perception.detection import calibrate_palette, measure
     from snooker_perception.geometry import backproject, view_covariance
     from snooker_perception.launch_fit import NAMES, Observation, fit_shot, rest_positions
     from snooker_perception.sensor import auto_exposure
-
     from snooker_physics.table import TableSpec
 
     spec = TableSpec()
     sh = dict(np.load(args.shots))
     cal = load_view(args.renders / "calib.npz")
-    cam = CameraModel.from_catalogue(args.sensor or str(cal["sensor"]), str(cal["lens"]), args.f_number)
+    cam = rendered_camera(args, cal)
     print(cam.summary())
     rng = np.random.default_rng(args.seed)
     hdr = compose_view(cam, cal)
     if args.blur_ref:
         return blur_check(args, cam, hdr)
-    expo = fixed_exposure(cam, cal, hdr, args.light, args.exposure_ms) if args.light else auto_exposure(cam, hdr)
-    pal = calibrate_palette(expose(cam, hdr, expo, rng), cam, cal["Rwc"], cal["c"], cal["balls_xy"], list(cal["labels"]), spec, R)
+    expo = (fixed_exposure(cam, cal, hdr, args.light, args.exposure_ms) if args.light
+            else auto_exposure(cam, hdr * illumination(cam, hdr.shape[:2])[..., None]))
+    pal = calibrate_palette(exposed(cam, hdr, expo, rng), cam, cal["Rwc"], cal["c"], cal["balls_xy"], list(cal["labels"]), spec, R)
     t_exp = args.exposure_ms * 1e-3
     contact_codes = {EVENT_CODE[n] for n in CONTACTS}
     rows, fits = [], []
@@ -488,7 +504,7 @@ def run_moving(args):
                 P = np.array([[*(pos[f, b] - vel[f, b] * t_exp / 2), R], [*(pos[f, b] + vel[f, b] * t_exp / 2), R]])
                 uv2 = cc.project(P, Rwc, c)[0]
                 img = region + motion_blur(tile.astype(np.float32) - region, uv2[1] - uv2[0])
-                raw = expose(cc, img, expo, rng)
+                raw = exposed(cc, img, expo, rng)
                 uv_t, depth = cc.project(np.array([[*pos[f, b], R]]), Rwc, c)
                 r_t = cam.f_px * R / depth[0]
                 best = None
@@ -589,7 +605,6 @@ def blur_check(args, cam: CameraModel, hdr_cal):
     reference's exposure: fitted centre difference on noise-free images."""
     from snooker_perception.detection import calibrate_palette
     from snooker_perception.sensor import auto_exposure
-
     from snooker_physics.table import TableSpec
 
     spec = TableSpec()
@@ -628,7 +643,7 @@ def blur_check(args, cam: CameraModel, hdr_cal):
     print(f"max |difference| {max(np.hypot(*d) for *_, d in diffs):.3f} px over {len(diffs)} tiles")
 
 
-def report_aimed(rows, seed: int = 0):
+def report_aimed(rows, f_px: float, seed: int = 0):
     """The aimed cue: once the cue points at the ghost ball, the object ball sits within y = 2R sin(cut)
     of the cue axis, and its error across the axis is D * (angular error) + (y / D) * (range error).
     The range comes from the apparent size; its bias is calibrated per colour as linear in distance,
@@ -655,7 +670,7 @@ def report_aimed(rows, seed: int = 0):
         e_cal = np.abs(D * ang + y * cal) * 1e3
         all_raw += list(e_raw)
         all_cal += list(e_cal)
-        print(f"{col:8s} {len(g):4d} {np.median(np.abs(ang)) * 3102:7.3f} {np.percentile(np.abs(ang), 90) * 3102:7.3f}"
+        print(f"{col:8s} {len(g):4d} {np.median(np.abs(ang)) * f_px:7.3f} {np.percentile(np.abs(ang), 90) * f_px:7.3f}"
               f" {rel.mean() * 100:+14.2f} {np.median(np.abs(cal)) * 100:9.2f} {np.percentile(np.abs(cal), 90) * 100:9.2f}"
               f" {np.median(e_cal):10.3f} {np.percentile(e_cal, 90):9.3f} {np.mean(e_cal <= 0.1) * 100:5.0f}% {np.mean(e_cal <= 0.1414) * 100:6.0f}%")
     for name, e in (("uncalibrated", np.array(all_raw)), ("calibrated", np.array(all_cal))):
@@ -690,18 +705,17 @@ def run_localisation(args):
     from snooker_perception.detection import ball_position, calibrate_palette, measure
     from snooker_perception.geometry import backproject, view_covariance
     from snooker_perception.localisation import Occluder, localise
-    from snooker_perception.sensor import auto_exposure, grey, grey8
+    from snooker_perception.sensor import grey, grey8
     from snooker_perception.table_model import load_edges, perturb
     from snooker_perception.tags import detect_refined, detector, solve_pose
-
     from snooker_physics.table import TableSpec
 
     spec = TableSpec()
     cal = load_view(args.renders / "calib.npz")
-    cam = CameraModel.from_catalogue(args.sensor or str(cal["sensor"]), str(cal["lens"]), args.f_number)
+    cam = rendered_camera(args, cal)
     rng = np.random.default_rng(args.seed)
     hdr = compose_view(cam, cal)
-    pal = calibrate_palette(expose(cam, hdr, auto_exposure(cam, hdr), rng), cam, cal["Rwc"], cal["c"],
+    pal = calibrate_palette(exposed(cam, hdr, None, rng), cam, cal["Rwc"], cal["c"],
                             cal["balls_xy"], list(cal["labels"]), spec, R)
     edges_true = load_edges()
     occ = Occluder()
@@ -713,7 +727,7 @@ def run_localisation(args):
     files = sorted(f for f in args.renders.glob("*.npz") if f.stem != "calib")
     units: dict = {}  # planning: the 3 views of a station (base still, arm turns the camera); aiming: one view
     for f in files:
-        if "_v" in f.stem:
+        if f.stem.startswith("plan_") and "_v" in f.stem:
             layout, v = f.stem.rsplit("_v", 1)
             units.setdefault((layout, int(v) // 3), []).append(f)
         else:
@@ -744,7 +758,7 @@ def run_localisation(args):
         imgs = []
         for d in ds:
             img = compose_view(cam, d)
-            raw = expose(cam, img, auto_exposure(cam, img), rng)
+            raw = exposed(cam, img, None, rng)
             g = grey(cam, raw)
             imgs.append((raw, g, detect_refined(g, grey8(cam, raw, g), det)))
         st = None
@@ -771,12 +785,13 @@ def run_localisation(args):
             else:
                 r2 = localise(cam, g, model, occ, R0, c0, span_xy, span_yaw, tags=tag_obs, rng=rng)
             poses["tags+edges"] = (r2.Rwc, r2.c, r2.ok)
+            have = [m for m in methods if m in poses]  # a single-view unit has no station pose
             row = dict(view=f.stem, group=group, n_tags=len(ids), start=pose_error(R0, c0, d["Rwc"], d["c"]))
-            for m in methods:
+            for m in have:
                 row[m] = (*pose_error(poses[m][0], poses[m][1], d["Rwc"], d["c"]), poses[m][2])
             # balls: fit once (detection uses the best pose available), then place with each method's pose
-            Rb, cb = next((poses[m][0], poses[m][1]) for m in ("tags+edges", "edges", "tags") if poses[m][2]) \
-                if any(poses[m][2] for m in methods) else (R0, c0)
+            Rb, cb = next((poses[m][:2] for m in ("tags+edges", "edges", "tags", "edges, station")
+                           if m in poses and poses[m][2]), (R0, c0))
             meas = measure(raw, cam, Rb, cb, pal, spec, R)
             uv_true, depth = cam.project(np.c_[d["balls_xy"], np.full(len(d["balls_xy"]), R)], d["Rwc"], d["c"])
             balls = []
@@ -786,7 +801,7 @@ def run_localisation(args):
                     continue
                 dist_k = float(np.linalg.norm(d["Rwc"] @ (np.array([*d["balls_xy"][k], R]) - d["c"])))
                 entry = dict(k=k, label=mm.label, axis=mm.fit.axis, range_size=mm.range_size, dist=dist_k)
-                for m in methods:
+                for m in have:
                     Rm, cm_, okm = poses[m]
                     xy = ball_position(mm.fit, Rm, cm_, R)
                     uv_i = cam.K[:2, :2] @ (mm.fit.axis[:2] / mm.fit.axis[2]) + cam.K[:2, 2]
@@ -796,13 +811,13 @@ def run_localisation(args):
             row["balls"] = balls
             row["truth"] = (d["balls_xy"], list(d["labels"]))
             row["pose_true"] = (d["Rwc"], d["c"])
-            row["poses"] = {m: poses[m] for m in methods}
+            row["poses"] = {m: poses[m] for m in have}
             for key in ("shot", "offset", "d_c", "elev", "target"):
                 if key in d:
                     row[key] = d[key]
             rows.append(row)
             print(f"{f.stem}: tags {len(ids)}; " + "; ".join(
-                f"{m} {'ok' if row[m][2] else 'FAIL'} {row[m][0]:.3f} deg {row[m][1]:.1f} mm" for m in methods), flush=True)
+                f"{m} {'ok' if row[m][2] else 'FAIL'} {row[m][0]:.3f} deg {row[m][1]:.1f} mm" for m in have), flush=True)
     report_localisation(rows, methods)
     if args.save:
         np.save(args.save, np.array(rows, dtype=object), allow_pickle=True)
@@ -812,9 +827,10 @@ def report_localisation(rows, methods):
     print(f"\npose error by method ({len(rows)} views); failures = no tags / not converged")
     print(f"{'method':11s} {'ok':>8s} {'rot median':>11s} {'p90':>7s} {'pos median':>11s} {'p90':>7s}  (ok views; deg, mm)")
     for m in methods:
-        ok = np.array([r[m][2] for r in rows])
-        rot = np.array([r[m][0] for r in rows])[ok]
-        pos = np.array([r[m][1] for r in rows])[ok]
+        rs = [r for r in rows if m in r]
+        ok = np.array([r[m][2] for r in rs], bool)
+        rot = np.array([r[m][0] for r in rs])[ok]
+        pos = np.array([r[m][1] for r in rs])[ok]
         if ok.any():
             print(f"{m:11s} {ok.sum():3d}/{len(ok):<4d} {np.median(rot):11.3f} {np.percentile(rot, 90):7.3f} "
                   f"{np.median(pos):11.1f} {np.percentile(pos, 90):7.1f}")
@@ -859,7 +875,7 @@ def report_map(rows, methods):
             per_ball = defaultdict(list)
             for r in g:
                 for b in r["balls"]:
-                    xy, C, ok = b[m]
+                    xy, C, ok = b.get(m, (None, None, False))
                     if ok:
                         per_ball[b["k"]].append((xy, C))
             for k in range(len(xy_true)):
@@ -867,6 +883,9 @@ def report_map(rows, methods):
                 worst.append(np.abs(est - xy_true[k]).max() * 1e3 if est is not None else np.inf)
         w = np.array(worst)
         f = w[np.isfinite(w)]
+        if not len(f):  # no view of this method placed a ball
+            print(f"{m:11s} {0:3d}/{len(w):<3d}")
+            continue
         print(f"{m:11s} {len(f):3d}/{len(w):<3d} {np.median(f):7.2f} {np.percentile(f, 90):6.2f} {f.max():6.2f} "
               f"{np.mean(w <= 1) * 100:6.0f}% {np.mean(w <= 3.3) * 100:8.0f}%")
 
@@ -914,7 +933,7 @@ def report_aimed_ranges(rows, methods):
         D_size = calibrated(tgt["label"], rep, tgt["dist"], tgt["range_size"])
         out["size"].append((tgt["axis"] * D_size)[0] - cue_x - truth)
         for m in methods:  # plane z = R with this pose: the target's centre where its ray meets the plane
-            Rm, cm_, ok = r["poses"][m]
+            Rm, cm_, ok = r["poses"].get(m, (None, None, False))
             if not ok:
                 continue
             Xw = np.array([*tgt[m][0], R])
@@ -950,20 +969,20 @@ def run_aim_station(args):
     from collections import defaultdict
 
     from scipy.spatial.transform import Rotation
+
     from snooker_perception.detection import calibrate_palette, measure
     from snooker_perception.localisation import Occluder, localise_station
-    from snooker_perception.sensor import auto_exposure, grey
+    from snooker_perception.sensor import grey
     from snooker_perception.table_model import load_edges, perturb
-
     from snooker_physics.table import TableSpec
 
     spec = TableSpec()
     cal = load_view(args.renders / "calib.npz")
-    cam = CameraModel.from_catalogue(args.sensor or str(cal["sensor"]), str(cal["lens"]), args.f_number)
+    cam = rendered_camera(args, cal)
     focus = args.focus or cam.hyperfocal_m
     rng = np.random.default_rng(args.seed)
     hdr = compose_view(cam, cal)
-    pal = calibrate_palette(expose(cam, hdr, auto_exposure(cam, hdr), rng), cam, cal["Rwc"], cal["c"],
+    pal = calibrate_palette(exposed(cam, hdr, None, rng), cam, cal["Rwc"], cal["c"],
                             cal["balls_xy"], list(cal["labels"]), spec, R)
     edges_true, occ = load_edges(), Occluder()
     units = defaultdict(list)
@@ -985,7 +1004,7 @@ def run_aim_station(args):
         greys, meas = [], []
         for d in ds:
             img = defocus(cam, compose_view(cam, d), d, focus)
-            raw = expose(cam, img, auto_exposure(cam, img), rng)
+            raw = exposed(cam, img, None, rng)
             greys.append(grey(cam, raw))
             meas.append(measure(raw, cam, None, None, pal, spec, R))
         rep = name.rsplit("_r", 1)[1]
@@ -1183,7 +1202,7 @@ def main():
                    help="planning: downscale of the ball search (4 for ~38 px balls; 2 for the ZED X's ~19 px)")
     p.add_argument("--renders", type=Path, required=True)
     p.add_argument("--sensor", default=None, help="sensor for the noise and colour filter (default: as rendered)")
-    p.add_argument("--f-number", type=float, default=8.0)
+    p.add_argument("--f-number", type=float, default=None, help="default: as rendered")
     p.add_argument("--focus", type=float, default=None, help="focus distance [m] (default: hyperfocal)")
     p.add_argument("--draws", type=int, default=3, help="noise draws per view")
     p.add_argument("--seed", type=int, default=0)

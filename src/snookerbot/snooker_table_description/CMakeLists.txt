@@ -3,6 +3,6 @@ project(snooker_table_description)
 
 find_package(ament_cmake REQUIRED)
 
-install(DIRECTORY config urdf usd DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY config urdf usd meshes DESTINATION share/${PROJECT_NAME})
 
 ament_package()
