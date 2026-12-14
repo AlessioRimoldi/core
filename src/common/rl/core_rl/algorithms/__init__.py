@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from rsl_rl.env import VecEnv
 
@@ -52,16 +52,16 @@ class BaseAlgorithm(ABC):
     ): ...
 
     @abstractmethod
-    def train(self) -> tuple[MakePolicyFn, Params, Metrics]:
+    def train(self) -> tuple[Any, Any, Any]:  # placeholder until the rsl_rl types (TO-DO M1.2)
         """Run training.  Returns ``(make_policy, params, metrics)``."""
 
     @abstractmethod
-    def save(self, path: Path, params: Params):
+    def save(self, path: Path, params: Any):
         """Save trained params to disk."""
 
     @classmethod
     @abstractmethod
-    def load(cls, path: Path) -> Params:
+    def load(cls, path: Path) -> Any:
         """Load trained params from disk."""
 
     @abstractmethod
