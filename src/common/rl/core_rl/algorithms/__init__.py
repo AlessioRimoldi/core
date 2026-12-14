@@ -1,30 +1,17 @@
 """Algorithm base class and registry.
-
-Wraps Brax's training functions (``brax.training.agents.ppo.train``,
-``brax.training.agents.sac.train``) behind a unified interface.
-
-Brax ``train()`` returns ``(make_policy, params, metrics)`` where:
-    - ``make_policy`` is a function ``params → (obs → action)``
-    - ``params`` is a JAX pytree ``(normalizer_params, policy_params, ...)``
-    - ``metrics`` is a dict of final eval metrics
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, Dict
 
-import jax
+from rsl_rl.env import VecEnv
 
-from core_rl.tasks import BaseTask
-
-# Type aliases for Brax training outputs
-Metrics = dict[str, Any]
-Params = Any  # JAX pytree
-MakePolicyFn = Callable  # params → (obs → action)
-ProgressFn = Callable[[int, Metrics], None]
-PolicyParamsFn = Callable  # (step, make_policy, params) → None
+# -----------------------------------------------------------------------
+# Registry
+# -----------------------------------------------------------------------
 
 _ALGORITHM_REGISTRY: dict[str, type] = {}
 
@@ -52,19 +39,16 @@ def list_algorithms() -> list[str]:
 
 
 class BaseAlgorithm(ABC):
-    """Abstract base for RL algorithms backed by Brax training loops.
-
-    Each subclass wraps a specific ``brax.training.agents.*.train()``
-    function, mapping config keys to the correct parameter names.
-    """
+    """Abstract base for RL"""
 
     @abstractmethod
     def __init__(
         self,
-        env: BaseTask,
+        env: VecEnv,
         config: dict[str, Any],
-        progress_fn: ProgressFn | None = None,
-        policy_params_fn: PolicyParamsFn | None = None,
+        log_dir: Path,
+        params: dict,
+        device_id: int = 0,
     ): ...
 
     @abstractmethod
@@ -72,19 +56,14 @@ class BaseAlgorithm(ABC):
         """Run training.  Returns ``(make_policy, params, metrics)``."""
 
     @abstractmethod
-    def save(self, path: str, params: Params):
+    def save(self, path: Path, params: Params):
         """Save trained params to disk."""
 
     @classmethod
     @abstractmethod
-    def load(cls, path: str) -> Params:
+    def load(cls, path: Path) -> Params:
         """Load trained params from disk."""
 
     @abstractmethod
-    def make_inference_fn(self, params: Params) -> Callable[[jax.Array], jax.Array]:
-        """Build a deterministic inference function from params."""
-
-
-# Import concrete algorithms to trigger registration
-from core_rl.algorithms import ppo as _  # noqa: F401, E402
-from core_rl.algorithms import sac as _sac  # noqa: F401, E402
+    def exportable_policy(self, path: Path):
+        """Not sure what this is supposed to do"""
