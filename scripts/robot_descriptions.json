@@ -1,0 +1,20 @@
+[
+  {
+    "name": "parol6",
+    "repo": "https://github.com/Source-Robotics/robot_descriptions.git",
+    "rev": "15a3b7e0f6dac387af26ba628a3072ba036f3a58",
+    "rev_note": "v2.15.1",
+    "sparse": "urdf/parol6_description",
+    "check": "urdf/parol6_description/parol6_flange.urdf",
+    "colcon_ignore": true
+  },
+  {
+    "name": "mir100",
+    "repo": "https://github.com/relffok/mir_robot.git",
+    "rev": "adbdc00077ac3c9cedf678976fdd2e3c3515f7df",
+    "rev_note": "humble-devel, 2023-03-20 (ROS 2 port of DFKI mir_robot, BSD)",
+    "sparse": "mir_description",
+    "check": "mir_description/urdf/include/mir_100_v1.urdf.xacro",
+    "colcon_ignore": false
+  }
+]

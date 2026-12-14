@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SOURCEROBOTICS_REPO=https://github.com/Source-Robotics/robot_descriptions.git
-SOURCEROBOTICS_REV=15a3b7e0f6dac387af26ba628a3072ba036f3a58   # v2.15.1
-DEST="${MODELS_DIR:-thirdparty/robot_descriptions}"
+fetch() {  # repo rev dest sparse_path check_file
+    local repo=$1 rev=$2 dest=$3 sparse=$4 check=$5
+    if [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$rev" ]; then return 0; fi
+    rm -rf "$dest" && git init -q "$dest"
+    git -C "$dest" remote add origin "$repo"
+    git -C "$dest" sparse-checkout set "$sparse"
+    git -C "$dest" fetch -q --depth 1 origin "$rev" && git -C "$dest" checkout -q FETCH_HEAD
+    test -f "$dest/$check"
+}
 
-if [ "$(git -C "$DEST" rev-parse HEAD 2>/dev/null)" = "$SOURCEROBOTICS_REV" ]; then exit 0;
-fi
-rm -rf "$DEST" && git init -q "$DEST" && cd "$DEST"
-git remote add origin "$SOURCEROBOTICS_REPO"
-git sparse-checkout set urdf/parol6_description
-git fetch -q --depth 1 origin "$SOURCEROBOTICS_REV" && git checkout -q FETCH_HEAD
-touch COLCON_IGNORE
-test -f urdf/parol6_description/parol6_flange.urdf
+BASE="${MODELS_DIR:-thirdparty/robot_descriptions}"
+LIST="$(dirname "$0")/robot_descriptions.json"
+jq -r '.[] | [.name, .repo, .rev, .sparse, .check, .colcon_ignore] | @tsv' "$LIST" |
+while IFS=$'\t' read -r name repo rev sparse check ignore; do
+    fetch "$repo" "$rev" "$BASE/$name" "$sparse" "$check"
+    if [ "$ignore" = true ]; then touch "$BASE/$name/COLCON_IGNORE"; fi
+done
+# Patching the MiR100 CMakeLists.txt due to not having the gazebo package
+sed -i '/find_package(gazebo_ros REQUIRED)/d' "$BASE/mir100/mir_description/CMakeLists.txt"

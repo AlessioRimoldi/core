@@ -6,13 +6,14 @@ RUN apt-get update && apt-get install -y \
     python3-venv \
     python3-pip \
     git \
+    jq \
     && rm -rf /var/lib/apt/lists/*
 
 # Python virtual environment
 WORKDIR /ros2_ws/core
 COPY --from=ghcr.io/prefix-dev/pixi:latest /usr/local/bin/pixi /usr/local/bin/pixi
 COPY pyproject.toml pixi.lock ./
-COPY scripts/fetch_robot_descriptions.sh scripts/
+COPY scripts/* scripts/
 RUN pixi install --all --frozen && pixi run fetch-robot-descriptions
 
 # ros2_control framework
@@ -24,6 +25,7 @@ RUN apt-get update && apt-get install -y \
     ros-jazzy-joint-state-broadcaster \
     ros-jazzy-joint-trajectory-controller \
     ros-jazzy-ros2-control-cmake \
+    ros-jazzy-ur-robot-driver \
     && rm -rf /var/lib/apt/lists/*
 
 # ros2_control mujoco binding, caveat: main tracks the latest ROS release, it will break in th future.
