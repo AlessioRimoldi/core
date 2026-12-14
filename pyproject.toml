@@ -76,6 +76,8 @@ ignore = ["E501"]  # line length handled by black
 "src/snookerbot/snooker_physics/**" = ["N803", "N806", "N812", "UP018", "SIM102", "SIM108", "SIM109"]
 # Transform notation (T, R, origin_T) in the robot description tools.
 "src/snookerbot/snookerbot_description/tools/**" = ["N802", "N803", "N806"]
+# Camera and pose notation (R, K, Rwc, X) in the perception package.
+"src/snookerbot/snooker_perception/**" = ["N803", "N806", "N812"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["core_rl", "snooker_physics"]

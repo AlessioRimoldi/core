@@ -1,0 +1,168 @@
+# Camera parts catalogue: sensors and lenses, data only.
+# A camera is any sensor + any lens (snooker_perception.camera.CameraModel); tools take --sensor and --lens.
+# Add a part by adding an entry. Mark values that are estimates or read from graphs.
+
+sensors:
+  imx540_colour:
+    description: Sony IMX540 colour (e.g. Allied Vision Alvium 1800 U-2460c, Basler a2A5328-19mgc)
+    resolution: [5328, 4608]          # width, height [px]
+    pixel_um: 2.74
+    colour_filter: RGGB               # Bayer phase assumed; confirm from the camera's PixelFormat (BayerRG?)
+    qe: {r: 0.35, g: 0.53, b: 0.46}   # EMVA 1288, per channel at its own wavelength
+    full_well_e: 9700
+    read_noise_e: 2.3
+    adc_bits: 12
+    fps: 17                           # Alvium U-2460c datasheet (Edmund lists 14)
+    source:
+      - https://softwareservices.flir.com/BFS-U3-244S8/latest/EMVA/EMVA.html   # same sensor, EMVA 1288
+      - https://www.alliedvision.com/en/products/area-scan-cameras/alvium/alvium-u/datasheet/1157?t=camera
+
+  imx540_mono:
+    description: Sony IMX540 monochrome (e.g. Alvium 1800 U-2460m, Basler a2A5328-19mgm)
+    resolution: [5328, 4608]
+    pixel_um: 2.74
+    colour_filter: mono
+    # Only 0.69 at 525 nm is measured (EMVA 1288). The r and b values are ESTIMATES from the usual
+    # Pregius S curve shape; a mono pixel collects all three bands.
+    qe: {r: 0.55, g: 0.69, b: 0.62}
+    full_well_e: 9700
+    read_noise_e: 2.3
+    adc_bits: 12
+    fps: 17
+    source:
+      - https://softwareservices.flir.com/BFS-U3-244S8/latest/EMVA/EMVA.html
+
+  imx537_colour:
+    description: Sony IMX537 colour, 1/1.8" (LUCID Atlas10 ATX051S-CC, ground-truth rig)
+    resolution: [2448, 2048]
+    pixel_um: 2.74
+    colour_filter: RGGB               # LUCID does not state the Bayer phase; confirm from PixelFormat
+    # LUCID's EMVA tab gives no QE values (interactive graph only). ESTIMATE: the IMX540's, the same
+    # Pregius S 2.74 um pixel.
+    qe: {r: 0.35, g: 0.53, b: 0.46}
+    full_well_e: 9557                 # EMVA 1288, ATX051S-C saturation capacity
+    read_noise_e: 2.34                # EMVA 1288, ATX051S-C temporal dark noise
+    # 205 fps uses the 10-bit ADC, but at that rate the 10GigE link carries 8-bit Bayer, so the images
+    # are quantised to 8 bits.
+    adc_bits: 8
+    fps: 205                          # full frame, 10-bit ADC mode, 10 % link reserve
+    max_gain_db: 48                   # "0 dB to 48 dB analog and digital" (LUCID spec table)
+    source:
+      - https://thinklucid.com/product/atlas10-5-mp-imx537/
+
+  imx547_colour_ace2:
+    description: Sony IMX547 colour, 1/1.8" (Basler ace 2 R a2A2448-105g5cBAS, 5GigE; $899 per the user)
+    resolution: [2448, 2048]
+    pixel_um: 2.74
+    colour_filter: RGGB               # Bayer phase not checked; same pixel grid as the IMX537
+    qe: {r: 0.35, g: 0.53, b: 0.46}   # ESTIMATE: the IMX537/IMX540 values (Basler lists 66 % peak for the mono model)
+    full_well_e: 9900                 # Basler EMVA data overview, IMX547 ace 2 (mono model)
+    read_noise_e: 2.0                 # same source, temporal dark noise
+    adc_bits: 8                       # 106 fps fits the 5GigE link only as 8-bit Bayer
+    fps: 106                          # full frame over 5GigE (Basler EMVA overview)
+    max_gain_db: 24                   # analog; Basler switches to digital gain above 24 dB (docs.baslerweb.com/gain)
+    source:
+      - https://www.baslerweb.com/en/products/cameras/area-scan-cameras/ace2/a2A2448-105g5cBAS/
+      - https://www.baslerweb.com/en/downloads/document-downloads/emva-data-overview/
+      - https://docs.baslerweb.com/gain
+
+  imx547_colour_atlas_ip67:
+    description: Sony IMX547 colour, 1/1.8" (LUCID Atlas IP67 ATP051S-CC, 5GigE, PoE; $1,140 per the user)
+    resolution: [2448, 2048]
+    pixel_um: 2.74
+    colour_filter: RGGB               # LUCID does not state the Bayer phase
+    qe: {r: 0.35, g: 0.53, b: 0.46}   # ESTIMATE: the IMX537/IMX540 values (LUCID's QE is a graph only)
+    full_well_e: 9793                 # EMVA 1288, ATP051S-C saturation capacity
+    read_noise_e: 2.43                # EMVA 1288, ATP051S-C temporal dark noise
+    adc_bits: 8                       # 108 fps (10-bit ADC) fits the 5GigE link only as 8-bit Bayer
+    fps: 108                          # full frame, 10-bit ADC mode, 10 % link reserve (110 in the noisier 8-bit ADC mode)
+    max_gain_db: 48                   # "0 dB to 48 dB analog and digital"
+    source:
+      - https://thinklucid.com/?p=114583
+
+  ar0234_colour:
+    description: onsemi AR0234CS colour, 1/2.6" global shutter (each eye of the Stereolabs ZED X)
+    resolution: [1920, 1200]
+    pixel_um: 3.0
+    colour_filter: RGGB               # Bayer phase not published; assumed
+    # No QE published (onsemi and Stereolabs give only 22.3 ke-/lux s for colour, 56 for mono, against an
+    # unstated source). ESTIMATE: the IMX537's values, so the light comparison with the GT rig comes from
+    # pixel area and aperture only.
+    qe: {r: 0.35, g: 0.53, b: 0.46}
+    full_well_e: 6310                 # ESTIMATE from max SNR 38 dB (SNR_max = sqrt(full well))
+    read_noise_e: 1.7                 # ESTIMATE from dynamic range 71.4 dB (full well / read noise)
+    adc_bits: 10                      # RAW10 over V4L2 (best case; the ZED SDK's ISP output is 8-bit and processed)
+    fps: 60                           # ZED X at 1920 x 1200 (120 fps only binned to 960 x 600)
+    max_gain_db: 16                   # ZED X analog gain 1000-16000 mdB (digital gain on top adds no signal)
+    source:
+      - https://docs.stereolabs.com/docs/products/cameras/zedx/specifications
+      - https://docs.stereolabs.com/docs/development/zed-sdk/modules/camera/camera-controls/
+      - https://www.onsemi.com/products/sensors/image-sensors/ar0234cs
+      - https://www.mouser.lt/datasheet/3/6026/1/ZED_X_One_Datasheet_v2.pdf   # names the AR0234 for the ZED X One
+
+lenses:
+  kowa_lm8fc24m:
+    description: Kowa LM8FC24M, 1.1" 24 MP C-mount
+    focal_length_mm: 8.5                # sold as "8 mm"; Kowa's technical details say 8.5
+    f_number_range: [2.5, 16]
+    max_format_mm: [14.1, 10.6]         # covered without dark corners (retailer); image circle 17.6 mm
+    min_object_distance_m: 0.1
+    weight_g: 230
+    # F-tan(theta) distortion: (field angle [deg], distortion [%]), negative = barrel.
+    # READ FROM THE GRAPH in the Kowa distortion sheet (WD 300 mm, 588 nm), about +-0.05 %.
+    distortion: [[0, 0.0], [4.51, -0.02], [9.02, -0.10], [13.54, -0.28], [18.05, -0.53], [22.56, -0.97],
+                 [27.07, -1.27], [31.58, -1.53], [36.10, -1.74], [40.61, -1.53], [45.12, -0.63]]
+    # Relative illumination at F2.5: (image height [mm], fraction). READ FROM THE GRAPH.
+    relative_illumination: [[0, 1.0], [0.88, 0.997], [1.76, 0.985], [2.64, 0.965], [3.52, 0.925], [4.40, 0.865],
+                            [5.28, 0.785], [6.16, 0.72], [7.04, 0.635], [7.92, 0.545], [8.80, 0.45]]
+    source:
+      - https://kowa-lenses.com/LM8FC24M-1.1-8mm-24MP-C-mount-Lens/12186
+      - https://www.kowa-lenses.com/media/06/a0/d8/1712657539/LM8FC24M%20Distortion.pdf
+      - https://www.kowa-lenses.com/media/6c/76/1c/1712657496/LM8FC24M%20Relative%20Illumination.pdf
+      - https://www.stemmer-imaging.com/en/series-kowa-lmfc24m
+
+  kowa_lm12fc24m:
+    description: Kowa LM12FC24M, 1.1" 24 MP C-mount
+    focal_length_mm: 12.0
+    f_number_range: [1.8, 16]
+    max_format_mm: [14.1, 10.6]         # same 17.6 mm image circle as the LM8FC24M (assumed same format)
+    min_object_distance_m: 0.1
+    weight_g: 260
+    # READ FROM THE GRAPH in the Kowa distortion sheet (WD 300 mm, 588 nm), about +-0.05 %.
+    distortion: [[0, 0.0], [3.50, 0.0], [6.99, -0.05], [10.49, -0.16], [13.98, -0.33], [17.48, -0.51],
+                 [20.97, -0.69], [24.47, -0.83], [27.96, -0.95], [31.46, -0.88], [34.95, -0.37]]
+    relative_illumination: null         # not read
+    source:
+      - https://www.kowa-lenses.com/LM12FC24M-1.1-12mm-24MP-C-Mount-Lens/12114
+      - https://www.kowa-lenses.com/media/4e/4b/39/1712657540/LM12FC24M%20Distortion.pdf
+
+  edmund_89410:
+    description: Edmund Optics #89-410, 3.5 mm f/2 C Series, 1/1.8" C-mount (ground-truth rig)
+    focal_length_mm: 3.5
+    f_number_range: [2, 11]
+    max_format_mm: [6.71, 5.62]         # 1/1.8"; set to the IMX537's active area, the format the lens is sold for
+    min_object_distance_m: 0.0          # LUCID page: working distance 0 mm to infinity
+    weight_g: 110
+    # Only "-21 %" is published, without a field. ESTIMATE: -21 % at the corner of a 1/1.8" sensor
+    # (4.37 mm image height), with a pure third-order shape, -21 % (tan(theta) / tan(theta_max))^2.
+    distortion: [[0, 0.0], [5.77, -0.09], [11.54, -0.35], [17.31, -0.82], [23.08, -1.52], [28.85, -2.55],
+                 [34.62, -4.00], [40.39, -6.08], [46.15, -9.10], [51.92, -13.68], [57.69, -21.00]]
+    relative_illumination: null         # not published
+    source:
+      - https://thinklucid.com/product/edmund-optics-c-mount-1-1-8-3-5mm-f-1-4-c-series/
+
+  zedx_2p2:
+    description: Stereolabs ZED X wide lens, 2.2 mm f/2.2 fixed (each eye; 120 mm stereo baseline)
+    focal_length_mm: 2.2
+    f_number_range: [2.2, 2.2]
+    max_format_mm: [5.76, 3.6]          # the AR0234's active area (1920 x 1200 at 3 um)
+    min_object_distance_m: 0.3          # depth range from 0.3 m (focus 1.15 m)
+    weight_g: 239                       # whole ZED X
+    # Only the field of view is published: 110 x 80 x 120 deg (H x V x D), TV distortion < 5.7 %.
+    # ESTIMATE: the F-tan(theta) distortion that puts the sensor's half width, height and diagonal at
+    # 55, 40 and 60 deg with f = 2.2 mm; the fitted model reproduces all three angles.
+    distortion: [[0, 0.0], [40, -2.49], [55, -8.34], [60, -10.87]]
+    relative_illumination: null         # not published
+    source:
+      - https://docs.stereolabs.com/docs/products/cameras/zedx/specifications
+      - https://www.stereolabs.com/store/products/zed-x-stereo-camera   # EUR 599 (wide lens)
