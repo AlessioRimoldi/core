@@ -11,12 +11,12 @@ controller_manager:
 joint_trajectory_controller:
   ros__parameters:
     joints:
-      - L1
-      - L2
-      - L3
-      - L4
-      - L5
-      - L6
+      - base_joint
+      - shoulder_joint
+      - elbow_joint
+      - wrist_1_joint
+      - wrist_2_joint
+      - wrist_3_joint
 
     command_interfaces:
       - position

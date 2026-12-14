@@ -1,27 +1,20 @@
 # PAROL6 RL configuration.
 # Used by core_rl to resolve robot resources for training.
 
-# Path to the upstream URDF (relative to this file, or absolute)
-urdf_path: /ros2_ws/core/thirdparty/parol6_upstream/PAROL6_URDF/PAROL6/urdf/PAROL6.urdf
-
-# Directory containing mesh files (MuJoCo resolves relative to MJCF file)
-mesh_dir: /ros2_ws/core/thirdparty/parol6_upstream/PAROL6_URDF/PAROL6/meshes
+urdf_path: ../parol6_pneumatic.urdf
 
 # PD gains file
 gains_path: ./parol6_gains.yaml
 
-# Joint names in order (must match URDF joint names)
-joint_names:
-  - L1
-  - L2
-  - L3
-  - L4
-  - L5
-  - L6
+fix_base: true
 
-# URI patterns to strip from URDF mesh filenames (MuJoCo needs bare filenames)
-uri_strip_patterns:
-  - "package://parol6/meshes/"
+# Joints grouped by drive; every movable URDF joint must be in exactly one group.
+# Group order defines the joint order in the simulator.
+actuator_groups:
+  arm: [base_joint, shoulder_joint, elbow_joint, wrist_1_joint, wrist_2_joint, wrist_3_joint]
+  gripper: [left_finger_joint, right_finger_joint]
+
 
 # End-effector body name (for tasks that need EE position, e.g. reach_object)
-ee_body: L6
+ee_body: wrist_3_link
+ee_frame: tcp

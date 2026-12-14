@@ -11,7 +11,8 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from trajectory_msgs.msg import JointTrajectoryPoint
 
-JOINTS = ["L1", "L2", "L3", "L4", "L5", "L6"]
+JOINTS = ["base_joint", "shoulder_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
+
 
 # Sequence of waypoints: (positions_rad, time_from_start_sec)
 WAYPOINTS = [

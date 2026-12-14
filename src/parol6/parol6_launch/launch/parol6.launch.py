@@ -7,6 +7,7 @@ Usage:
   ros2 launch parol6_launch parol6.launch.py scene_file:=/path/to/scene.yaml
 """
 import os
+import re
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
@@ -21,29 +22,21 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 # ── URDF generation ──────────────────────────────────────────────────────────
-# The upstream PAROL6 URDF (from PCrnjak) has no ros2_control tags and uses
-# ROS1-style transmissions.  We inject the <ros2_control> block at launch time
-# so the same URDF works for both sim and real.
 
-# Path inside the Docker container where the upstream URDF lives
-_UPSTREAM_URDF = (
-    "/ros2_ws/core/thirdparty/parol6_upstream/"
-    "PAROL6_URDF/PAROL6/urdf/PAROL6.urdf"
-)
+def _load_rl_config(description_share: str) -> tuple[str, list[str]]:
+    """Joint order shared with RL training (source rl_config.yaml)"""
+    config_path = os.path.join(description_share, "config", "rl_config.yaml")
+    with open(config_path) as f:
+        cfg = yaml.safe_load(f)
+    urdf_path = os.path.normpath(os.path.join(os.path.dirname(config_path),
+                                              cfg["urdf_path"]))
+    return urdf_path, cfg["actuator_groups"]["arm"]
 
-_UPSTREAM_MESH_DIR = (
-    "/ros2_ws/core/thirdparty/parol6_upstream/"
-    "PAROL6_URDF/PAROL6/meshes"
-)
-
-_JOINTS = ["L1", "L2", "L3", "L4", "L5", "L6"]
-
-
-def _ros2_control_block(hw_type: str, gains_file: str, mjcf_path: str,
+def _ros2_control_block(joints: list[str], hw_type: str, gains_file: str, mjcf_path: str,
                         serial_port: str, scene_file_path: str = "") -> str:
     """Return the <ros2_control> XML block for the chosen backend."""
     joint_xml = ""
-    for j in _JOINTS:
+    for j in joints:
         joint_xml += f"""
     <joint name="{j}">
       <command_interface name="position"/>
@@ -75,27 +68,38 @@ def _ros2_control_block(hw_type: str, gains_file: str, mjcf_path: str,
     {joint_xml}
   </ros2_control>"""
 
-
-def _make_mjcf_from_urdf(urdf_path: str, mesh_dir: str, scene_file_path: str = "") -> str:
-    """Create a patched URDF in the mesh directory for MuJoCo loading.
-
-    MuJoCo's URDF parser strips directory components from mesh ``filename``
-    attributes and resolves them relative to the model file.  We replace the
-    ``package://`` URIs with bare filenames and write the patched URDF into
-    the mesh directory so MuJoCo finds the STL files alongside it.
+def _add_world_link(urdf_text: str) -> str:
+    """Anchor base link to a 'world' frame"""
+    world_link = """
+    <link name="world"/>
+    <joint name="world_to_base_link" type="fixed">
+        <parent link="world"/>
+        <child link="base_link"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
     """
+
+    if '<link name="world"' in urdf_text:
+        return urdf_text
+    return urdf_text.replace("</robot>", world_link + "</robot>", 1)
+
+def _make_mjcf_from_urdf(urdf_path: str, scene_file_path: str = "") -> str:
+    """Writes a Mujoco-ready copy of the URDF next to the original."""
+
     with open(urdf_path) as f:
         urdf_text = f.read()
-
-    # Strip to bare filenames — MuJoCo resolves relative to the model file
-    urdf_text = urdf_text.replace("package://parol6/meshes/", "")
+    urdf_text = _add_world_link(urdf_text)
 
     # Inject scene objects into the MuJoCo URDF (not the RViz one)
     if scene_file_path:
         urdf_text = _inject_scene_objects(urdf_text, scene_file_path)
 
-    # Write into the mesh directory so STL files are adjacent
-    tmp_path = os.path.join(mesh_dir, "_parol6_mujoco.urdf")
+    urdf_text = urdf_text.replace(
+        "</robot>",
+        '  <mujoco><compiler strippath="false" fusestatic="false"/></mujoco>\n</robot>',
+    )
+
+    tmp_path = os.path.join(os.path.dirname(urdf_path), "_parol6_mujoco.urdf")
     with open(tmp_path, "w") as f:
         f.write(urdf_text)
     return tmp_path
@@ -107,7 +111,6 @@ def _strip_legacy_blocks(urdf_text: str) -> str:
     These are vestigial from the SolidWorks URDF exporter and are unused
     in ros2_control.
     """
-    import re
     urdf_text = re.sub(r'<transmission[\s\S]*?</transmission\s*>', '', urdf_text)
     urdf_text = re.sub(r'<gazebo[\s\S]*?</gazebo\s*>', '', urdf_text)
     return urdf_text
@@ -131,10 +134,6 @@ def _inject_scene_objects(urdf_text: str, scene_file_path: str) -> str:
     urdf_text = urdf_text.rstrip()
     if urdf_text.endswith("</robot>"):
         urdf_text = urdf_text[: -len("</robot>")]
-
-    # Tell MuJoCo not to fuse static (fixed-joint) bodies into their parent,
-    # so our scene objects remain as separate bodies we can track via mj_name2id.
-    urdf_text += '\n  <mujoco><compiler fusestatic="false"/></mujoco>\n'
 
     for obj in scene["objects"]:
         name = obj["name"]
@@ -209,12 +208,16 @@ def _inject_scene_objects(urdf_text: str, scene_file_path: str) -> str:
     return urdf_text
 
 
-def _build_robot_description(urdf_path: str, hw_type: str, gains_file: str,
+def _build_robot_description(urdf_path: str, joints: list[str], hw_type: str, gains_file: str,
                               mjcf_path: str, serial_port: str,
                               scene_file_path: str = "") -> str:
     """Read upstream URDF, strip closing </robot>, append ros2_control block."""
     with open(urdf_path) as f:
         urdf_text = f.read()
+    urdf_text = _add_world_link(urdf_text)
+
+    urdf_text = urdf_text.replace('filename="meshes/',
+                                  'filename="package://parol6_description/meshes/')
 
     # Strip legacy ROS1/Gazebo blocks that confuse some URDF parsers
     urdf_text = _strip_legacy_blocks(urdf_text)
@@ -222,7 +225,7 @@ def _build_robot_description(urdf_path: str, hw_type: str, gains_file: str,
     # Remove any existing </robot> closing tag (we'll re-add it)
     urdf_text = urdf_text.replace("</robot>", "")
 
-    ros2_ctrl = _ros2_control_block(hw_type, gains_file, mjcf_path, serial_port,
+    ros2_ctrl = _ros2_control_block(joints, hw_type, gains_file, mjcf_path, serial_port,
                                      scene_file_path)
     return urdf_text + "\n" + ros2_ctrl + "\n</robot>\n"
 
@@ -236,6 +239,7 @@ def _launch_setup(context):
 
     description_share = get_package_share_directory("parol6_description")
     launch_share = get_package_share_directory("parol6_launch")
+    urdf_path, joints = _load_rl_config(description_share)
 
     # Resolve scene file: bare filename is looked up in parol6_launch/config/
     if scene_file and not os.path.isabs(scene_file):
@@ -247,12 +251,12 @@ def _launch_setup(context):
     # Resolve the MJCF path (only used in sim mode)
     mjcf_path = ""
     if hw_type == "sim":
-        mjcf_path = _make_mjcf_from_urdf(_UPSTREAM_URDF, _UPSTREAM_MESH_DIR,
+        mjcf_path = _make_mjcf_from_urdf(urdf_path,
                                           scene_file)
 
     # Build the URDF with ros2_control tags
     robot_description = _build_robot_description(
-        _UPSTREAM_URDF, hw_type, gains_file, mjcf_path, serial_port,
+        urdf_path, joints, hw_type, gains_file, mjcf_path, serial_port,
         scene_file,
     )
 
