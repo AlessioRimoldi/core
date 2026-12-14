@@ -1,0 +1,200 @@
+<?xml version="1.0"?>
+<!-- Cue end effector: the 3D-printed LinMot mount (TopPart_v1, RearJig_v1 and the holders C (30 mm) and
+     D (70 mm) from meshes/linmot_mount, made by tools/convert_linmot_mount_meshes.py), the LinMot stator,
+     its slider on the prismatic cue_joint, and the cue screwed onto the slider (config/cues.yaml, docs/cue_info.md).
+     The cue camera is not modelled.
+     Frame linmot_mount: the CAD export frame, in metres. The parts span x -32.5..32.5 mm,
+     y 28..237 mm (the long axis) and z -13.5..61 mm. The stator bore axis is x = z = 0; the cue points to -y.
+     LinMot model, dimensions and which values are estimates: docs/linmot_info.md. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <xacro:macro name="linmot_mount_part" params="name">
+        <visual>
+            <geometry>
+                <mesh filename="package://snookerbot_description/meshes/linmot_mount/${name}.stl"/>
+            </geometry>
+            <material name="pla_black">
+                <color rgba="0.1 0.1 0.1 1"/>
+            </material>
+        </visual>
+        <collision>
+            <geometry>
+                <mesh filename="package://snookerbot_description/meshes/linmot_mount/${name}.stl"/>
+            </geometry>
+        </collision>
+    </xacro:macro>
+
+    <xacro:macro name="cue_end_effector" params="parent *origin">
+        <xacro:property name="cfg" value="${xacro.load_yaml('$(find snookerbot_description)/config/assembly.yaml')}"/>
+        <xacro:property name="m" value="${cfg['cue']['mount']['mass']}"/>
+        <!-- bounding box of the four parts [m] -->
+        <xacro:property name="L" value="0.065"/>
+        <xacro:property name="W" value="0.209"/>
+        <xacro:property name="H" value="0.075"/>
+        <link name="linmot_mount">
+            <xacro:linmot_mount_part name="TopPart_v1"/>
+            <xacro:linmot_mount_part name="RearJig_v1"/>
+            <xacro:linmot_mount_part name="C"/>
+            <xacro:linmot_mount_part name="D"/>
+            <!-- centre of mass from the mesh volume; inertia of the bounding box -->
+            <inertial>
+                <origin xyz="0 0.111 0.021" rpy="0 0 0"/>
+                <mass value="${m}"/>
+                <inertia ixx="${m/12*(W*W + H*H)}" iyy="${m/12*(L*L + H*H)}" izz="${m/12*(L*L + W*W)}" ixy="0" ixz="0" iyz="0"/>
+            </inertial>
+        </link>
+        <joint name="${parent}_to_linmot_mount" type="fixed">
+            <parent link="${parent}"/>
+            <child link="linmot_mount"/>
+            <xacro:insert_block name="origin"/>
+        </joint>
+
+        <!-- LinMot stator PS01-23x160H-HP-R. Frame linmot_stator: origin at the centre of the front face
+             (where the slider comes out), x along the slider towards the cue, z towards the mount top. -->
+        <xacro:property name="stator" value="${cfg['cue']['stator']}"/>
+        <xacro:property name="Ls" value="${stator['length']}"/>
+        <xacro:property name="rs" value="${stator['radius']}"/>
+        <xacro:property name="ms" value="${stator['mass']}"/>
+        <!-- M17 angled connector at the rear, turned to point backwards as on the robot (datasheet drawing):
+             one box from the tube top to the housing top (55.75 mm above the axis), 21.6 mm wide, from the
+             plug end 16 mm behind the rear face to 31 mm in front of it -->
+        <xacro:property name="connector_size" value="${[0.047, 0.0216, 0.05575 - rs]}"/>
+        <xacro:property name="connector_xyz" value="${[-Ls + 0.0075, 0, (0.05575 + rs)/2]}"/>
+        <link name="linmot_stator">
+            <visual>
+                <origin xyz="${-Ls/2} 0 0" rpy="0 ${pi/2} 0"/>
+                <geometry>
+                    <cylinder radius="${rs}" length="${Ls}"/>
+                </geometry>
+                <material name="stainless">
+                    <color rgba="0.75 0.75 0.75 1"/>
+                </material>
+            </visual>
+            <visual>
+                <origin xyz="${connector_xyz[0]} ${connector_xyz[1]} ${connector_xyz[2]}" rpy="0 0 0"/>
+                <geometry>
+                    <box size="${connector_size[0]} ${connector_size[1]} ${connector_size[2]}"/>
+                </geometry>
+                <material name="stainless"/>
+            </visual>
+            <collision>
+                <origin xyz="${-Ls/2} 0 0" rpy="0 ${pi/2} 0"/>
+                <geometry>
+                    <cylinder radius="${rs}" length="${Ls}"/>
+                </geometry>
+            </collision>
+            <collision>
+                <origin xyz="${connector_xyz[0]} ${connector_xyz[1]} ${connector_xyz[2]}" rpy="0 0 0"/>
+                <geometry>
+                    <box size="${connector_size[0]} ${connector_size[1]} ${connector_size[2]}"/>
+                </geometry>
+            </collision>
+            <!-- solid cylinder; the connector is ignored -->
+            <inertial>
+                <origin xyz="${-Ls/2} 0 0" rpy="0 0 0"/>
+                <mass value="${ms}"/>
+                <inertia ixx="${ms*rs*rs/2}" iyy="${ms*(3*rs*rs + Ls*Ls)/12}" izz="${ms*(3*rs*rs + Ls*Ls)/12}" ixy="0" ixz="0" iyz="0"/>
+            </inertial>
+        </link>
+        <joint name="linmot_mount_to_linmot_stator" type="fixed">
+            <parent link="linmot_mount"/>
+            <child link="linmot_stator"/>
+            <origin xyz="0 ${stator['front_on_mount']} 0" rpy="0 0 ${-pi/2}"/>
+        </joint>
+
+        <!-- LinMot slider PL01-12x420/380-HP. Frame linmot_slider: origin at the slider's front end (M5 thread,
+             where the cue screws on), axes as linmot_stator. -->
+        <xacro:property name="slider" value="${cfg['cue']['slider']}"/>
+        <xacro:property name="limits" value="${cfg['cue']['limits']}"/>
+        <xacro:property name="Lr" value="${slider['length']}"/>
+        <xacro:property name="rr" value="${slider['radius']}"/>
+        <xacro:property name="mr" value="${slider['mass']}"/>
+        <link name="linmot_slider">
+            <visual>
+                <origin xyz="${-Lr/2} 0 0" rpy="0 ${pi/2} 0"/>
+                <geometry>
+                    <cylinder radius="${rr}" length="${Lr}"/>
+                </geometry>
+                <material name="stainless"/>
+            </visual>
+            <collision>
+                <origin xyz="${-Lr/2} 0 0" rpy="0 ${pi/2} 0"/>
+                <geometry>
+                    <cylinder radius="${rr}" length="${Lr}"/>
+                </geometry>
+            </collision>
+            <inertial>
+                <origin xyz="${-Lr/2} 0 0" rpy="0 0 0"/>
+                <mass value="${mr}"/>
+                <inertia ixx="${mr*rr*rr/2}" iyy="${mr*(3*rr*rr + Lr*Lr)/12}" izz="${mr*(3*rr*rr + Lr*Lr)/12}" ixy="0" ixz="0" iyz="0"/>
+            </inertial>
+        </link>
+        <!-- +q pushes the slider forward, towards the ball; q = 0 is the drive's home -->
+        <joint name="cue_joint" type="prismatic">
+            <parent link="linmot_stator"/>
+            <child link="linmot_slider"/>
+            <origin xyz="${slider['front_at_home']} 0 0" rpy="0 0 0"/>
+            <axis xyz="1 0 0"/>
+            <limit lower="${limits['lower']}" upper="${limits['upper']}" velocity="${limits['velocity']}" effort="${limits['effort']}"/>
+        </joint>
+
+        <!-- The cue screwed onto the slider, from config/cues.yaml (entry assembly.yaml cue.piece). Frame cue: origin
+             at the tip apex, axes as linmot_slider, so the cue tip is the point (0, 0, 0) of this link. -->
+        <xacro:property name="cues" value="${xacro.load_yaml('$(find snookerbot_description)/config/cues.yaml')}"/>
+        <xacro:property name="piece" value="${cues['cues'][cfg['cue']['piece']]}"/>
+        <xacro:property name="Lc" value="${piece['length']}"/>
+        <xacro:property name="mc" value="${piece['mass']}"/>
+        <xacro:property name="tip" value="${piece['tip']}"/>
+        <xacro:property name="ferrule" value="${piece['ferrule']}"/>
+        <xacro:property name="shaft" value="${piece['shaft']}"/>
+        <xacro:property name="Lshaft" value="${Lc - tip['length'] - ferrule['length']}"/>
+        <xacro:property name="rc" value="${shaft['diameter_end']/2}"/>
+        <link name="cue">
+            <!-- the tip with its rounded front (tip.shape), from tools/make_cue_tip_meshes.py -->
+            <visual>
+                <origin xyz="0 0 0" rpy="0 0 0"/>
+                <geometry>
+                    <mesh filename="package://snookerbot_description/meshes/cues/${cfg['cue']['piece']}_tip_${tip['shape']}.stl"/>
+                </geometry>
+                <material name="leather">
+                    <color rgba="0.2 0.35 0.6 1"/>
+                </material>
+            </visual>
+            <visual>
+                <origin xyz="${-tip['length'] - ferrule['length']/2} 0 0" rpy="0 ${pi/2} 0"/>
+                <geometry>
+                    <cylinder radius="${ferrule['diameter']/2}" length="${ferrule['length']}"/>
+                </geometry>
+                <material name="brass">
+                    <color rgba="0.8 0.65 0.3 1"/>
+                </material>
+            </visual>
+            <!-- the tapered shaft as a cylinder of its mean diameter -->
+            <visual>
+                <origin xyz="${-Lc + Lshaft/2} 0 0" rpy="0 ${pi/2} 0"/>
+                <geometry>
+                    <cylinder radius="${(shaft['diameter'] + shaft['diameter_end'])/4}" length="${Lshaft}"/>
+                </geometry>
+                <material name="ash">
+                    <color rgba="0.85 0.55 0.25 1"/>
+                </material>
+            </visual>
+            <collision>
+                <origin xyz="${-Lc/2} 0 0" rpy="0 ${pi/2} 0"/>
+                <geometry>
+                    <cylinder radius="${rc}" length="${Lc}"/>
+                </geometry>
+            </collision>
+            <!-- measured mass as a uniform cylinder -->
+            <inertial>
+                <origin xyz="${-Lc/2} 0 0" rpy="0 0 0"/>
+                <mass value="${mc}"/>
+                <inertia ixx="${mc*rc*rc/2}" iyy="${mc*(3*rc*rc + Lc*Lc)/12}" izz="${mc*(3*rc*rc + Lc*Lc)/12}" ixy="0" ixz="0" iyz="0"/>
+            </inertial>
+        </link>
+        <joint name="linmot_slider_to_cue" type="fixed">
+            <parent link="linmot_slider"/>
+            <child link="cue"/>
+            <origin xyz="${Lc} 0 0" rpy="0 0 0"/>
+        </joint>
+    </xacro:macro>
+</robot>

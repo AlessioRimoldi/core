@@ -1,0 +1,38 @@
+# Cue catalogue: cues the LinMot slider can carry, with their materials. assembly.yaml `cue.piece` picks one.
+# No ready-made cue model (URDF, USD or CAD) was found online, so this is our own. Sources and checks:
+# docs/cue_info.md.
+#
+# Each part is a cylinder along the cue, from the tip backwards; the xacro draws one per part. The shaft tapers from
+# `diameter` at the ferrule to `diameter_end` at the back; the xacro draws its mean diameter. The tip's front is a
+# dome (`tip.shape`), drawn from meshes/cues/<cue>_tip_<shape>.stl (tools/make_cue_tip_meshes.py).
+materials:
+  ash:          # Fraxinus excelsior, the usual snooker shaft wood
+    density: 600              # [kg/m3] at 12 % moisture, measured (Clauß, Pescatore & Niemz 2014, ETH); literature 560-800
+    youngs_modulus: 8.4e9     # [Pa] along the grain, tension, same study (8.2-9.2 GPa measured); literature 10-16 GPa
+  brass:        # CuZn39Pb3 / CW614N, the usual turned-part brass
+    density: 8470             # [kg/m3] supplier datasheets (bikar, KIPP)
+    youngs_modulus: 97.0e9    # [Pa] at 20 °C, same sources
+  leather_tip:  # impact against a phenolic ball; snooker_physics BallParams holds the values the simulator uses
+    restitution: 0.74         # along the cue axis; legacy fit (Luzian), literature about 0.73 for leather tips (BallParams.e_tip)
+    friction: 0.6             # tip-ball; a miscue above this ratio (BallParams.mu_tip, literature)
+    contact_time: 0.0012      # [s] fast shot, literature (Alciatore); not used by the simulator
+tip_shapes:     # dome radius of the tip front [m], the usual tip-shaping gauges (Alciatore TP B-1, res/literature/alciatore)
+  nickel: 0.0106045           # US 5-cent coin, 0.835 in diameter
+  dime: 0.0089535             # US 10-cent coin, 0.705 in diameter
+cues:
+  sawn_tip_120:   # the front 12 cm of a snooker cue, sawn off and screwed into the slider's M5 thread
+    length: 0.12              # [m]  measured 2026-11-30, tip apex to the sawn end
+    mass: 0.011               # [kg] weighed 2026-11-30
+    tip:
+      material: leather_tip
+      diameter: 0.010         # [m]  measured
+      length: 0.005           # [m]  unmeasured: typical snooker tip thickness
+      shape: nickel           # assumed 2026-12-01, one of tip_shapes; snooker_physics BallParams.r_tip is the copy the simulator uses
+    ferrule:
+      material: brass         # unmeasured: "metal", brass assumed (snooker standard)
+      diameter: 0.010         # [m]  measured (same as the tip)
+      length: 0.00782         # [m]  measured
+    shaft:
+      material: ash           # unmeasured: assumed
+      diameter: 0.010         # [m]  at the ferrule, measured
+      diameter_end: 0.01167   # [m]  at the sawn end, measured

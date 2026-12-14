@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <xacro:macro name="inverter_box" params="parent *origin">
+        <xacro:property name="cfg" value="${xacro.load_yaml('$(find snookerbot_description)/config/assembly.yaml')}"/>
+        <xacro:property name="L" value="${cfg['inverter_box']['size'][0]}"/>
+        <xacro:property name="W" value="${cfg['inverter_box']['size'][1]}"/>
+        <xacro:property name="H" value="${cfg['inverter_box']['size'][2]}"/>
+        <xacro:property name="m" value="${cfg['inverter_box']['mass']}"/>
+        <link name="inverter_box">
+            <visual>
+                <origin xyz="0 0 ${H/2}" rpy="0 0 0"/>
+                <geometry>
+                    <box size="${L} ${W} ${H}"/>
+                </geometry>
+                <material name="aluminum">
+                    <color rgba="0.8 0.8 0.85 1"/>
+                </material>
+            </visual>
+
+            <inertial>
+                <origin xyz="0 0 ${H/2}" rpy="0 0 0"/>
+                <mass value="${m}"/>
+                <inertia ixx="${m/12*(W*W + H*H)}" iyy="${m/12*(L*L + H*H)}" izz="${m/12*(L*L + W*W)}" ixy="0" ixz="0" iyz="0"/>
+            </inertial>
+        </link>
+        <joint name="${parent}_to_inverter_box" type="fixed">
+            <parent link="${parent}"/>
+            <child link="inverter_box"/>
+            <xacro:insert_block name="origin"/>
+        </joint>
+    </xacro:macro>
+</robot>

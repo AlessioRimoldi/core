@@ -1,0 +1,74 @@
+<?xml version="1.0"?>
+<!-- UR CB3.1 control box (the UR3 controller) with the CB3 teach pendant hanging on its holder.
+     Box: primitive shapes from UR drawing 922963 "Controller CB3.1"; the side rails and wall-mount pins are left out.
+     Pendant: meshes/cb3_teach_pendant.dae, made from UR's STEP file by tools/convert_pendant_mesh.py.
+     © 2023 Universal Robots A/S. Use hereof is subject to Universal Robots A/S' Terms and Conditions for Use of
+     Graphical Documentation (meshes/UR_graphical_documentation_terms.txt).
+     Frame control_box: origin on the floor under the middle of the stand, x out of the door (the face with the
+     pendant holder), z up. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <xacro:macro name="control_box_part" params="size xyz material rgba">
+        <visual>
+            <origin xyz="${xyz}" rpy="0 0 0"/>
+            <geometry>
+                <box size="${size}"/>
+            </geometry>
+            <material name="${material}">
+                <color rgba="${rgba}"/>
+            </material>
+        </visual>
+        <collision>
+            <origin xyz="${xyz}" rpy="0 0 0"/>
+            <geometry>
+                <box size="${size}"/>
+            </geometry>
+        </collision>
+    </xacro:macro>
+
+    <xacro:macro name="control_box" params="parent *origin">
+        <xacro:property name="cfg" value="${xacro.load_yaml('$(find snookerbot_description)/config/assembly.yaml')}"/>
+        <xacro:property name="m" value="${cfg['control_box']['mass']}"/>
+        <!-- [m], from drawing 922963 -->
+        <xacro:property name="D" value="0.222"/>        <!-- body depth, door included -->
+        <xacro:property name="W" value="0.450"/>        <!-- body width -->
+        <xacro:property name="H" value="0.300"/>        <!-- body height -->
+        <xacro:property name="stand_h" value="0.080"/>  <!-- stand height; 0.193 deep, 0.300 wide under the body -->
+        <xacro:property name="body_z" value="${stand_h + H/2}"/>
+        <!-- The pendant's hanging bar rests in the holder hooks, about 35 mm below the box top,
+             with its rear end against the 3 mm holder plate on the door. -->
+        <xacro:property name="tp_x" value="${D/2 + 0.003}"/>
+        <xacro:property name="tp_z" value="${stand_h + H - 0.035}"/>
+        <link name="control_box">
+            <xacro:control_box_part size="${D} ${W} ${H}" xyz="0 0 ${body_z}" material="control_box_grey" rgba="0.45 0.46 0.48 1"/>
+            <xacro:control_box_part size="0.193 0.300 ${stand_h}" xyz="0 0 ${stand_h/2}" material="control_box_grey" rgba="0.45 0.46 0.48 1"/>
+            <!-- handle on top, centred 121.5 mm behind the door face -->
+            <xacro:control_box_part size="0.028 0.170 0.045" xyz="${D/2 - 0.1215} 0 ${stand_h + H + 0.0225}" material="control_box_black" rgba="0.1 0.1 0.1 1"/>
+
+            <visual>
+                <origin xyz="${tp_x} 0 ${tp_z}" rpy="0 0 0"/>
+                <geometry>
+                    <mesh filename="package://snookerbot_description/meshes/cb3_teach_pendant.dae"/>
+                </geometry>
+            </visual>
+            <!-- pendant housing and holder, from the door face to the screen (the e-stop sticks out 21 mm more) -->
+            <collision>
+                <origin xyz="${D/2 + 0.0385} 0 ${tp_z - 0.0075}" rpy="0 0 0"/>
+                <geometry>
+                    <box size="0.077 0.324 0.239"/>
+                </geometry>
+            </collision>
+
+            <!-- the whole assembly (box, pendant, cables) lumped into the body cuboid -->
+            <inertial>
+                <origin xyz="0 0 ${body_z}" rpy="0 0 0"/>
+                <mass value="${m}"/>
+                <inertia ixx="${m/12*(W*W + H*H)}" iyy="${m/12*(D*D + H*H)}" izz="${m/12*(D*D + W*W)}" ixy="0" ixz="0" iyz="0"/>
+            </inertial>
+        </link>
+        <joint name="${parent}_to_control_box" type="fixed">
+            <parent link="${parent}"/>
+            <child link="control_box"/>
+            <xacro:insert_block name="origin"/>
+        </joint>
+    </xacro:macro>
+</robot>

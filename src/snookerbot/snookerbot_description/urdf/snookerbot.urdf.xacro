@@ -1,0 +1,33 @@
+<robot name="snookerbot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <xacro:property name="cfg" value="${xacro.load_yaml('$(find snookerbot_description)/config/assembly.yaml')}"/>
+    <xacro:include filename="$(find snookerbot_description)/urdf/frame.xacro"/>
+    <xacro:include filename="$(find snookerbot_description)/urdf/ur_arm.xacro"/>
+    <xacro:include filename="$(find snookerbot_description)/urdf/cue_end_effector.xacro"/>
+    <xacro:include filename="$(find mir_description)/urdf/include/mir_100_v1.urdf.xacro"/>
+
+    <!-- Adding MiR100 base. mir_description gives it 78.2 kg; ours weighs mir.mass. The difference comes off the chassis
+         (base_link), keeping mir_description's scanner, wheel and caster masses; the 0.3097539019 kg caster swivel mass
+         is hard-coded in its caster.urdf.xacro (pinned revision, scripts/robot_descriptions.json). -->
+    <xacro:property name="mir_100_base_mass" value="${cfg['mir']['mass'] - 2*laser_mass - 2*mir_100_act_wheel_mass - 4*(mir_100_caster_wheel_mass + 0.3097539019)}"/>
+    <xacro:mir_100 prefix="" ns=""/>
+    <!-- Adding the frame (base plate, mount box, control boxes) -->
+    <xacro:frame parent="surface">
+        <origin xyz="${cfg['base_plate']['on_mir'][0]} ${cfg['base_plate']['on_mir'][1]} 0" rpy="0 0 ${cfg['base_plate']['on_mir'][2]}"/>
+    </xacro:frame>
+    <!-- Adding support plate on the mount box's top plate -->
+    <xacro:support_plate parent="mount_box">
+        <origin xyz="${cfg['support_plate']['on_frame'][0]} ${cfg['support_plate']['on_frame'][1]} ${cfg['mount_box']['size'][2] + cfg['mount_box']['top_plate_thickness']}"
+        rpy="0 0 ${cfg['support_plate']['on_frame'][2]}"/>
+    </xacro:support_plate>
+    <!-- Adding UR robot arm on the support plate: our UR3 with its calibration; other ur_description types (e.g. ur7e) for comparison -->
+    <xacro:arg name="ur_type" default="ur3"/>
+    <xacro:ur_arm parent="support_plate" ur_type="$(arg ur_type)">
+        <origin xyz="${cfg['ur_on_support_plate'][0]} ${cfg['ur_on_support_plate'][1]} ${cfg['support_plate']['size'][2]}"
+        rpy="0 0 ${cfg['ur_on_support_plate'][2]}"/>
+    </xacro:ur_arm>
+    <!-- Adding the cue end effector on the UR flange -->
+    <xacro:property name="cue_pose" value="${cfg['cue']['on_tool0']}"/>
+    <xacro:cue_end_effector parent="ur_tool0">
+        <origin xyz="${cue_pose[0]} ${cue_pose[1]} ${cue_pose[2]}" rpy="${cue_pose[3]} ${cue_pose[4]} ${cue_pose[5]}"/>
+    </xacro:cue_end_effector>
+</robot>

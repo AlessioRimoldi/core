@@ -1,0 +1,93 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <xacro:macro name="beam" params="size xyz">
+        <visual>
+            <origin xyz="${xyz}" rpy="0 0 0"/>
+            <geometry>
+                <box size="${size}"/>
+            </geometry>
+            <material name="aluminum">
+                <color rgba="0.8 0.8 0.85 1"/>
+            </material>
+        </visual>
+        <collision>
+            <origin xyz="${xyz}" rpy="0 0 0"/>
+            <geometry>
+                <box size="${size}"/>
+            </geometry>
+        </collision>
+    </xacro:macro>
+
+    <xacro:macro name="top_plate" params="size xyz">
+        <visual>
+            <origin xyz="${xyz}" rpy="0 0 0"/>
+            <geometry>
+                <box size="${size}"/>
+            </geometry>
+            <material name="aluminum">
+                <color rgba="0.8 0.8 0.85 1"/>
+            </material>
+        </visual>
+        <collision>
+            <origin xyz="${xyz}" rpy="0 0 0"/>
+            <geometry>
+                <box size="${size}"/>
+            </geometry>
+        </collision>
+    </xacro:macro>
+
+    <xacro:macro name="mount_box" params="parent profile_mass top_plate_mass *origin">
+        <xacro:property name="cfg" value="${xacro.load_yaml('$(find snookerbot_description)/config/assembly.yaml')}"/>
+        <xacro:property name="L" value="${cfg['mount_box']['size'][0]}"/>
+        <xacro:property name="W" value="${cfg['mount_box']['size'][1]}"/>
+        <xacro:property name="H" value="${cfg['mount_box']['size'][2]}"/>
+        <xacro:property name="a" value="${cfg['mount_box']['beam_side']}"/>
+        <xacro:property name="t" value="${cfg['mount_box']['top_plate_thickness']}"/>
+        <xacro:property name="x" value="${L/2 - a/2}"/>
+        <xacro:property name="y" value="${W/2 - a/2}"/>
+        <link name="mount_box">
+
+            <!-- Four posts -->
+            <xacro:beam size="${a} ${a} ${H}" xyz="${x} ${y} ${H/2}"/>
+            <xacro:beam size="${a} ${a} ${H}" xyz="${-x} ${y} ${H/2}"/>
+            <xacro:beam size="${a} ${a} ${H}" xyz="${x} ${-y} ${H/2}"/>
+            <xacro:beam size="${a} ${a} ${H}" xyz="${-x} ${-y} ${H/2}"/>
+
+            <!-- Beams aligned with x -->
+            <xacro:beam size="${L-2*a} ${a} ${a}" xyz="0.0 ${y} ${a/2}"/>
+            <xacro:beam size="${L-2*a} ${a} ${a}" xyz="0.0 ${-y} ${a/2}"/>
+            <xacro:beam size="${L-2*a} ${a} ${a}" xyz="0.0 ${y} ${H-a/2}"/>
+            <xacro:beam size="${L-2*a} ${a} ${a}" xyz="0.0 ${-y} ${H-a/2}"/>
+
+            <!-- Beams aligned with y -->
+            <xacro:beam size="${a} ${W-2*a} ${a}" xyz="${x} 0.0 ${a/2}"/>
+            <xacro:beam size="${a} ${W-2*a} ${a}" xyz="${x} 0.0 ${H-a/2}"/>
+            <xacro:beam size="${a} ${W-2*a} ${a}" xyz="${-x} 0.0 ${H-a/2}"/>
+
+            <!-- Top plate -->
+             <xacro:top_plate size="${L} ${W} ${t}" xyz="0.0 0.0 ${H + t/2}"/>
+
+            <!-- Two boxes: the profiles as one box of the frame's outer size (centre at H/2) and the top plate
+                 (centre at H + t/2), combined about their common centre of mass with the parallel-axis rule.
+                 Treating the profiles as a solid box puts the whole frame's inertia 8-12 % low. -->
+            <xacro:property name="mp" value="${profile_mass}"/>
+            <xacro:property name="mt" value="${top_plate_mass}"/>
+            <xacro:property name="zp" value="${H/2}"/>
+            <xacro:property name="zt" value="${H + t/2}"/>
+            <xacro:property name="zc" value="${(mp*zp + mt*zt)/(mp + mt)}"/>
+            <xacro:property name="shift" value="${mp*(zp - zc)**2 + mt*(zt - zc)**2}"/>
+            <inertial>
+                <origin xyz="0 0 ${zc}" rpy="0 0 0"/>
+                <mass value="${mp + mt}"/>
+                <inertia ixx="${mp/12*(W*W + H*H) + mt/12*(W*W + t*t) + shift}"
+                         iyy="${mp/12*(L*L + H*H) + mt/12*(L*L + t*t) + shift}"
+                         izz="${(mp + mt)/12*(L*L + W*W)}" ixy="0" ixz="0" iyz="0"/>
+            </inertial>
+        </link>
+        <joint name="${parent}_to_mount_box" type="fixed">
+            <parent link="${parent}"/>
+            <child link="mount_box"/>
+            <xacro:insert_block name="origin"/>
+        </joint>
+    </xacro:macro>
+</robot>
