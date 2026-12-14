@@ -24,6 +24,7 @@ parser.add_argument("--real-time", action="store_true", help="play shots out ste
 parser.add_argument("--device", default="cuda:0")
 parser.add_argument("--no-balls", action="store_true", help="same env without the ball simulator (for timing)")
 parser.add_argument("--full-rack", action="store_true", help="all 22 balls; the shot goes into the blue, pink and pack")
+parser.add_argument("--k-nap", type=float, default=None, help="nap strength in [0, 1) (default: the BallParams prior)")
 args = parser.parse_args()
 
 import numpy as np  # noqa: E402
@@ -42,6 +43,10 @@ cfg.full_rack = args.full_rack
 
 with launch_simulation(cfg, {"device": args.device}):
     env = RigEnv(cfg)
+    if args.k_nap is not None:
+        params = env.balls.params.numpy()
+        params[:, T.P_K_NAP] = args.k_nap
+        env.balls.params.assign(params)
     env.reset()
     from isaaclab_newton.physics import NewtonManager
 
@@ -87,7 +92,8 @@ with launch_simulation(cfg, {"device": args.device}):
     times = np.array(step_times[5:]) * 1e3
     path = "captured CUDA graph" if NewtonManager._graph is not None else "eager"
     balls = "off" if args.no_balls else ("real time" if args.real_time else "fast-forward")
-    print(f"envs {n}, {'full rack' if args.full_rack else 'two balls'}, ball physics {balls}, physics path: {path}")
+    k_nap = env.balls.params.numpy()[0, T.P_K_NAP]
+    print(f"envs {n}, {'full rack' if args.full_rack else 'two balls'}, ball physics {balls}, k_nap {k_nap}, physics path: {path}")
     print(f"env step: mean {times.mean():.2f} ms, p50 {np.median(times):.2f} ms, max {times.max():.2f} ms")
     if not args.no_balls:
         print(f"finished shots {finished}, of which the cue ball hit a ball: {hits}")

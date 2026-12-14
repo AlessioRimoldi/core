@@ -40,6 +40,7 @@ from ..coupling import CUE_TIP_OFFSET, NewtonBallCoupling, add_rig_world, find_r
 from ..params import BallParams
 from ..sim import BallSim
 from ..table import standard_layout
+from ..table_collision import add_table_colliders
 
 JOINT_X = 0.14  # sliding joint in front of the rig's main body (assets/cue_rig.urdf)
 JOINT_Z = 0.0075
@@ -84,6 +85,10 @@ class RigEnvCfg(DirectRLEnvCfg):
     red_position = (0.6, 0.0)  # object ball, straight ahead of the cue ball [m]
     full_rack = False  # True: all 22 balls; the cue ball sits below the blue and is shot up the table
     use_ball_physics = True  # False: the same env without the ball simulator's callbacks (for timing)
+    # The table's collision primitives as static shapes (obstacles for a robot). Off by default: the rig
+    # has no collision shapes, and with them the step loses most of its CUDA-graph speed-up here
+    # (17.7 -> 58 ms at 4,096 envs, cause not found yet; the GPU kernel time itself does not change).
+    table_colliders = False
 
 
 class RigEnv(DirectRLEnv):
@@ -106,8 +111,10 @@ class RigEnv(DirectRLEnv):
     # ------------------------------------------------------------------ scene
 
     def _add_world(self, builder, world_index: int, world_pos: np.ndarray, world_quat: np.ndarray):
-        """Per-world builder hook: the rig and the balls, placed relative to the world's origin."""
+        """Per-world builder hook: the rig, the balls and the table colliders, relative to the world's origin."""
         add_rig_world(builder, self._rig_position, self._yaw, self._radius)
+        if self.cfg.table_colliders:
+            add_table_colliders(builder)
 
     def _setup_scene(self):
         self.sim.physics_manager.register_callback(

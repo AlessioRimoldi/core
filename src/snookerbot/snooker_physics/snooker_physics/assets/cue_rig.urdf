@@ -4,8 +4,8 @@
   prismatic joint standing in for the LinMot linear motor.
 
   Derived from legacy/end_effector/end_effector.urdf (same boxes and rods, all joints fixed there).
-  Changes: the front cue rod slides along x on the joint "linmot"; the moving mass is the legacy
-  0.340 kg (cue + motor rotor, per Luzian Hug's thesis); no collision geometry.
+  Changes: the front cue rod slides along x on the joint "cue_joint" (as in snookerbot_description); the moving
+  mass is BallParams.m_cue, 0.351 kg (LinMot slider 340 g + cue piece 11 g); no collision geometry.
   The cue axis is +x. The tip is the point (CUE_TIP_OFFSET, 0, 0) in the "cue" link frame, see coupling.py.
   This is NOT a model of the robot: no arm, no base, no flex.
 -->
@@ -23,12 +23,12 @@
     <visual><origin xyz="0.0675 0 0" rpy="0 1.57075 0"/><geometry><cylinder length="0.135" radius="0.006"/></geometry></visual>
     <inertial>
       <origin xyz="0.0675 0 0"/>
-      <mass value="0.340"/>
-      <inertia ixx="6.1e-6" ixy="0" ixz="0" iyy="5.2e-4" iyz="0" izz="5.2e-4"/>
+      <mass value="0.351"/>
+      <inertia ixx="6.3e-6" ixy="0" ixz="0" iyy="5.4e-4" iyz="0" izz="5.4e-4"/>
     </inertial>
   </link>
 
-  <joint name="linmot" type="prismatic">
+  <joint name="cue_joint" type="prismatic">
     <parent link="main"/>
     <child link="cue"/>
     <origin xyz="0.14 0 0.0075"/>

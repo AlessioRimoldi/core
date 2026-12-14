@@ -9,7 +9,7 @@ from scipy.integrate import solve_ivp
 from snooker_physics import BallParams
 from snooker_physics import types as T
 
-P = BallParams()
+P = BallParams(k_nap=0.0)  # the nap-free closed forms; the nap tests set their own
 
 
 def run_evolve(device, state, r, v, w, tau, params=P):
@@ -108,13 +108,122 @@ def test_rolling_stops_after_known_time_and_distance(device):
     assert out["cls"][0] == T.ROLLING
 
 
-def test_nap_makes_rolling_resistance_depend_on_heading(device):
+def rolling_omega(v, R=P.R, wz=0.0):
+    return [-v[1] / R, v[0] / R, wz]
+
+
+def nap_ode(p):
+    """Rolling ball under the nap push; y = (x, y, vx, vy). The speed-zero event stops it."""
+    b, c = p.mu_r * p.g, p.k_nap * p.mu_r * p.g
+    n = np.array([p.nap_x, p.nap_y]) / np.hypot(p.nap_x, p.nap_y)
+
+    def rhs(_t, y):
+        v = y[2:4]
+        return np.concatenate([v, -b * v / np.linalg.norm(v) + c * n])
+
+    return rhs
+
+
+def test_nap_push_adds_to_rolling_resistance(device):
+    """Along the nap the deceleration is b - c, against it b + c; across it the push turns the ball."""
     p = BallParams(k_nap=0.2)  # nap along +y
+    b, c = p.mu_r * p.g, 0.2 * p.mu_r * p.g
     v = [[0.0, 1.0], [0.0, -1.0], [1.0, 0.0]]
-    w = [[-vy / p.R, vx / p.R, 0.0] for vx, vy in v]
-    out = run_evolve(device, [T.ROLLING] * 3, [[0.0, 0.0]] * 3, v, w, [0.0] * 3, params=p)
-    decel = np.linalg.norm(out["accel"], axis=1)
-    np.testing.assert_allclose(decel, p.mu_r * p.g * np.array([0.8, 1.2, 1.0]), rtol=1e-14)
+    out = run_evolve(device, [T.ROLLING] * 3, [[0.0, 0.0]] * 3, v, [rolling_omega(x, p.R) for x in v], [0.0] * 3, params=p)
+    np.testing.assert_allclose(out["accel"], [[0.0, -(b - c)], [0.0, b + c], [-b, c]], rtol=1e-14, atol=1e-18)
+    # Straight along or against the nap: uniform deceleration, closed-form stop time.
+    np.testing.assert_allclose(out["t_end"][:2], [1.0 / (b - c), 1.0 / (b + c)], rtol=1e-13)
+
+
+@pytest.mark.parametrize("k_nap", [0.05, 0.3, 0.9])
+def test_nap_rolling_matches_ode(device, k_nap):
+    """Exact curved path vs ODE integration: every 15 degrees of heading, along the whole roll."""
+    p = BallParams(k_nap=k_nap, nap_x=0.3, nap_y=1.0)  # a skewed nap tests the frame rotation
+    headings = np.deg2rad(np.arange(0.0, 360.0, 15.0))
+    speed = 1.2
+    v0 = speed * np.stack([np.cos(headings), np.sin(headings)], 1)
+    r0 = np.array([0.1, -0.2])
+    n = len(headings)
+    t_stop = run_evolve(device, [T.ROLLING] * n, [r0] * n, v0, [rolling_omega(v, p.R) for v in v0], [0.0] * n, params=p)[
+        "t_end"
+    ]
+    fractions = [0.01, 0.3, 0.7, 0.99, 0.9999]
+    taus = np.outer(t_stop, fractions).ravel()
+    rep = np.repeat(np.arange(n), len(fractions))
+    out = run_evolve(
+        device, [T.ROLLING] * len(taus), [r0] * len(taus), v0[rep], [rolling_omega(v0[k], p.R, 7.0) for k in rep], taus, params=p
+    )
+    rhs = nap_ode(p)
+    for k in range(n):
+        sol = solve_ivp(rhs, (0.0, t_stop[k]), [*r0, *v0[k]], t_eval=t_stop[k] * np.array(fractions), method="DOP853",
+                        rtol=1e-13, atol=1e-15)  # fmt: skip
+        got = slice(k * len(fractions), (k + 1) * len(fractions))
+        np.testing.assert_allclose(out["r"][got], sol.y[:2].T, atol=2e-9)
+        np.testing.assert_allclose(out["v"][got], sol.y[2:].T, atol=2e-9)
+    # Rolling: the contact point stays at rest; the side spin decays as without nap.
+    for k in range(len(taus)):
+        np.testing.assert_allclose(slip(out["v"][k], out["w"][k], p.R), 0.0, atol=1e-13)
+    np.testing.assert_allclose(out["w"][:, 2], np.maximum(7.0 - p.alpha_sp * taus, 0.0), atol=1e-12)
+
+
+@pytest.mark.parametrize("k_nap", [0.05, 0.9])
+def test_nap_stop_time_and_point(device, k_nap):
+    """At the stop time the ball is at rest, where and when the ODE's speed reaches zero."""
+    p = BallParams(k_nap=k_nap)  # nap along +y
+    b, c = p.mu_r * p.g, k_nap * p.mu_r * p.g
+    v0 = [[0.8, -0.3], [-0.5, 0.0], [0.05, 0.02]]
+    w0 = [rolling_omega(v, p.R) for v in v0]
+    t_stop = run_evolve(device, [T.ROLLING] * 3, [[0.0, 0.0]] * 3, v0, w0, [0.0] * 3, params=p)["t_end"]
+    dt = 1e-6 * t_stop
+    end = run_evolve(device, [T.ROLLING] * 3, [[0.0, 0.0]] * 3, v0, w0, t_stop, params=p)
+    before = run_evolve(device, [T.ROLLING] * 3, [[0.0, 0.0]] * 3, v0, w0, t_stop - dt, params=p)
+    np.testing.assert_allclose(end["v"], 0.0, atol=1e-13)
+    assert np.all(before["v"][:, 1] > 0.0)  # in the last instants the ball moves downstream
+    np.testing.assert_array_less(np.linalg.norm(before["v"], axis=1), (b + c) * dt)
+    np.testing.assert_allclose(before["r"], end["r"], atol=1e-9)
+    # ODE: stop where the speed reaches zero (within 1e-9 m/s, i.e. within 1e-9 / (b - c) s).
+    rhs = nap_ode(p)
+    for k in range(3):
+        stop = lambda _t, y: np.linalg.norm(y[2:]) - 1e-9  # noqa: E731
+        stop.terminal = True
+        sol = solve_ivp(rhs, (0.0, 2 * t_stop[k]), [0.0, 0.0, *v0[k]], events=stop, method="DOP853", rtol=1e-13, atol=1e-15)
+        np.testing.assert_allclose(sol.t_events[0][0], t_stop[k], atol=1e-9 / (b - c) + 1e-9 * t_stop[k])
+        np.testing.assert_allclose(sol.y_events[0][0][:2], end["r"][k], atol=1e-9)
+
+
+def test_nap_paths_near_the_nap_axis_are_continuous(device):
+    """Headings within 1e-8 rad of the nap axis: no overflow, and the path tends to the straight one."""
+    p = BallParams(k_nap=0.9)  # k close to 1 and an unstable axis: the hardest case
+    tiny = np.array([0.0, 1e-12, 1e-8, -1e-8])
+    v0 = []
+    for along in (1.0, -1.0):  # with and against the nap
+        for d in tiny:
+            v0.append([np.sin(d), along * np.cos(d)])
+    v0 = 0.7 * np.array(v0)
+    n = len(v0)
+    w0 = [rolling_omega(v, p.R) for v in v0]
+    t_stop = run_evolve(device, [T.ROLLING] * n, [[0.0, 0.0]] * n, v0, w0, [0.0] * n, params=p)["t_end"]
+    out = run_evolve(device, [T.ROLLING] * n, [[0.0, 0.0]] * n, v0, w0, 0.5 * t_stop, params=p)
+    end = run_evolve(device, [T.ROLLING] * n, [[0.0, 0.0]] * n, v0, w0, t_stop, params=p)
+    assert np.all(np.isfinite(out["r"])) and np.all(np.isfinite(end["r"]))
+    for group in (slice(0, 4), slice(4, 8)):
+        np.testing.assert_allclose(t_stop[group], t_stop[group][0], rtol=1e-6)
+        np.testing.assert_allclose(out["r"][group], np.broadcast_to(out["r"][group][0], (4, 2)), atol=1e-6)
+
+
+def test_nap_bends_paths_downstream(device):
+    """With the nap a heading error shrinks; against the nap it grows; across, the ball drifts downstream."""
+    p = BallParams(k_nap=0.2)  # nap along +y
+    d = np.deg2rad(5.0)
+    v0 = 0.6 * np.array([[np.sin(d), np.cos(d)], [np.sin(d), -np.cos(d)], [1.0, 0.0]])
+    w0 = [rolling_omega(v, p.R) for v in v0]
+    t_stop = run_evolve(device, [T.ROLLING] * 3, [[0.0, 0.0]] * 3, v0, w0, [0.0] * 3, params=p)["t_end"]
+    mid = run_evolve(device, [T.ROLLING] * 3, [[0.0, 0.0]] * 3, v0, w0, 0.9 * t_stop, params=p)["v"]
+    angle_from_axis = np.degrees(np.arctan2(np.abs(mid[:, 0]), np.abs(mid[:, 1])))
+    assert angle_from_axis[0] < 5.0  # with the nap: straightens
+    assert angle_from_axis[1] > 5.0  # against the nap: turns away
+    end = run_evolve(device, [T.ROLLING] * 3, [[0.0, 0.0]] * 3, v0, w0, t_stop, params=p)["r"]
+    assert end[2, 1] > 0.0  # across the nap: downstream
 
 
 def test_spinning_decays_to_rest(device):

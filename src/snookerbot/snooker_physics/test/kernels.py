@@ -69,7 +69,7 @@ def ball_ball_k(
     out: wp.array[Scalar],
 ):
     i = wp.tid()
-    out[i] = detect.ball_ball_time(ri[i], vi[i], ai[i], rj[i], vj[i], aj[i], R, T)
+    out[i] = detect.ball_ball_time(ri[i], vi[i], ai[i], rj[i], vj[i], aj[i], R, Scalar(0.0), Scalar(0.0), T)
 
 
 @wp.kernel(enable_backward=False)
@@ -85,7 +85,7 @@ def ball_line_k(
     out: wp.array[Scalar],
 ):
     i = wp.tid()
-    out[i] = detect.ball_line_time(r[i], v[i], a[i], p0, p1, n, offset, T)
+    out[i] = detect.ball_line_time(r[i], v[i], a[i], p0, p1, n, offset, Scalar(0.0), Scalar(0.0), T)
 
 
 @wp.kernel(enable_backward=False)
@@ -102,7 +102,7 @@ def ball_arc_k(
     out: wp.array[Scalar],
 ):
     i = wp.tid()
-    out[i] = detect.ball_arc_time(r[i], v[i], a[i], c, radius, arc_dir, cos_half, offset, T)
+    out[i] = detect.ball_arc_time(r[i], v[i], a[i], c, radius, arc_dir, cos_half, offset, Scalar(0.0), Scalar(0.0), T)
 
 
 @wp.kernel(enable_backward=False)
@@ -110,7 +110,7 @@ def ball_pocket_k(
     r: wp.array[vec2], v: wp.array[vec2], a: wp.array[vec2], c: vec2, radius: Scalar, T: Scalar, out: wp.array[Scalar]
 ):
     i = wp.tid()
-    out[i] = detect.ball_pocket_time(r[i], v[i], a[i], c, radius, T)
+    out[i] = detect.ball_pocket_time(r[i], v[i], a[i], c, radius, Scalar(0.0), Scalar(0.0), T)
 
 
 @wp.kernel(enable_backward=False)

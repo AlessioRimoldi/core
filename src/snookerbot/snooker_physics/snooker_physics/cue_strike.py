@@ -12,8 +12,11 @@ One solve gives the ball's velocity and 3D spin, the squirt (the velocity is not
 recoil -P on the cue and the bed impulse -P_z. Limits: Alciatore TP A-30 (speed and spin with
 tip restitution) for m_end -> 0, TP A-31 (squirt), and pooltool's strike for e_tip = 1.
 
-A miscue (tip slips: tangential impulse above mu_tip times the normal impulse, or the tip
-offset beyond max_offset) sets ST_MISCUE and leaves the ball untouched.
+A miscue (tip slips: tangential impulse above mu_tip times the normal impulse, the tip offset
+beyond max_offset, or the contact beyond the edge of the tip's dome) sets ST_MISCUE and leaves
+the ball untouched. The dome (radius r_tip, tip diameter d_tip) touches the ball at
+off_centre * r_tip / R from the tip axis, so it reaches its edge at off_centre = d_tip/2 * R / r_tip;
+an edge hit is unreliable and a miscue is likely (Alciatore, Billiards Digest June 2024).
 """
 
 import warp as wp
@@ -124,12 +127,16 @@ def strike(
         # No lateral tip inertia: the impulse can only act along the cue axis (no squirt).
         impulse = ((one + p.e_tip) * closing / (wp.dot(d, w_ball * d) + one / p.m_cue)) * d
 
-    # Miscue: the tip slips if it needs more friction than it has, or strikes too far off centre.
+    # Miscue: the tip slips if it needs more friction than it has, strikes too far off centre, or
+    # meets the ball with the edge of its dome.
     n_in = -r / wp.length(r)
     p_n = wp.dot(impulse, n_in)
     p_t = wp.length(impulse - p_n * n_in)
     off_centre = wp.length(r - wp.dot(r, d) * d)
-    if p_n <= zero or p_t > p.mu_tip * p_n or off_centre > p.max_offset * p.R:
+    limit = p.max_offset * p.R
+    if p.r_tip > zero:
+        limit = wp.min(limit, Scalar(0.5) * p.d_tip * p.R / p.r_tip)
+    if p_n <= zero or p_t > p.mu_tip * p_n or off_centre > limit:
         status[e] = flags | ST_MISCUE
         return
 

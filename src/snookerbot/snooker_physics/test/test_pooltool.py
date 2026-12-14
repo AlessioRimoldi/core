@@ -11,12 +11,12 @@ import pytest
 import test_motion
 import test_resolve
 
-from snooker_physics import BallParams
+from snooker_physics import POOLTOOL_SNOOKER_GENERIC, BallParams
 from snooker_physics import types as T
 from snooker_physics.sim import BallSim
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pooltool.npz"
-P = BallParams()
+P = BallParams(k_nap=0.0)  # pooltool models no nap
 
 
 @pytest.fixture(scope="module")
@@ -79,7 +79,8 @@ def test_cushion_matches_mathavan(device, ref):
 def test_cue_strike_matches_for_a_level_elastic_cue(device, ref):
     """pooltool's strike is elastic, has no end-mass in the impulse and leaves the ball free."""
     n = len(ref["cue_speed"])
-    sim = BallSim(n, params=BallParams(e_tip=1.0, m_end=0.0), device=device)
+    # m_cue as in tools/gen_pooltool_fixtures.py, which made the fixture
+    sim = BallSim(n, params=BallParams(e_tip=1.0, m_end=0.0, k_nap=0.0, m_cue=0.340), device=device)
     sim.strike(speed=ref["cue_speed"], azimuth=ref["cue_azimuth"], side=ref["cue_side"], height=ref["cue_height"])
     assert not np.any(sim.status.numpy() & T.ST_MISCUE)
     np.testing.assert_allclose(sim.vel.numpy()[:, T.CUE_BALL], ref["cue_v"], atol=1e-11)
@@ -94,7 +95,7 @@ def test_whole_shots_match(device, ref):
     pos[:, 1] = ref["shot_obj_xy"]
     on_table = np.zeros(T.NUM_BALLS, dtype=bool)
     on_table[[T.CUE_BALL, 1]] = True
-    sim = BallSim(n, params=BallParams(e_bb=1.0), device=device)
+    sim = BallSim(n, table=POOLTOOL_SNOOKER_GENERIC, params=BallParams(e_bb=1.0, k_nap=0.0), device=device)
     sim.reset(pos, on_table)
     vel, omega, state = np.zeros((n, T.NUM_BALLS, 2)), np.zeros((n, T.NUM_BALLS, 3)), sim.state.numpy().copy()
     vel[:, T.CUE_BALL] = ref["shot_v"]

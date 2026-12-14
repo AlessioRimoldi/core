@@ -122,6 +122,9 @@ class BallSim:
             params = params.to_array(num_envs)
         if params.shape != (num_envs, T.NUM_PARAMS):
             raise ValueError(f"params must have shape {(num_envs, T.NUM_PARAMS)}, got {params.shape}")
+        k_nap = params[:, T.P_K_NAP]
+        if np.any((k_nap < 0.0) | (k_nap >= 1.0)):
+            raise ValueError("k_nap must be in [0, 1): at 1 or above the nap push balances rolling resistance and balls never stop")
         self.params = wp.array(params, dtype=T.Scalar, device=self.device)
         self.geometry = build_geometry(self.table).to_warp(self.device)
 

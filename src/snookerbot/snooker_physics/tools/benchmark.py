@@ -2,6 +2,7 @@
 
     pixi run python src/snookerbot/snooker_physics/tools/benchmark.py --device cuda:0
     pixi run python src/snookerbot/snooker_physics/tools/benchmark.py --device cuda:0 --stepped 0.00833
+    pixi run python src/snookerbot/snooker_physics/tools/benchmark.py --device cuda:0 --k-nap 0   # without the nap
 
 Each environment plays one random shot from the start-of-frame layout (aimed at a random ball,
 so many shots run into the pack) and is rolled out until every ball is at rest.
@@ -46,17 +47,19 @@ def main():
     parser.add_argument(
         "--stepped", type=float, default=0.0, metavar="DT", help="advance in steps of DT seconds instead of rollouts"
     )
+    parser.add_argument("--k-nap", type=float, default=BallParams().k_nap, help="nap strength (0: no nap)")
     args = parser.parse_args()
+    args.params = BallParams(k_nap=args.k_nap)
     wp.config.log_level = wp.LOG_WARNING
     if args.stepped > 0:
         stepped(args)
         return
 
-    BallSim(4, device=args.device, bb_model=MODELS[args.bb_model]).rollout()  # compile the kernels
-    print(f"device {args.device}, ball-ball model {args.bb_model}")
+    BallSim(4, params=args.params, device=args.device, bb_model=MODELS[args.bb_model]).rollout()  # compile
+    print(f"device {args.device}, ball-ball model {args.bb_model}, k_nap {args.k_nap}")
     print(f"{'envs':>7} {'shots/s':>10} {'events/s':>12} {'events/shot':>12} {'sim s/shot':>11} {'wall s':>8}")
     for n in args.envs:
-        sim = BallSim(n, device=args.device, bb_model=MODELS[args.bb_model])
+        sim = BallSim(n, params=args.params, device=args.device, bb_model=MODELS[args.bb_model])
         best = float("inf")
         for repeat in range(args.repeats):
             sim.reset()
@@ -75,11 +78,12 @@ def stepped(args):
     """Cost of advancing every table by a fixed step while its shot plays out (the robot-coupled case)."""
     dt = args.stepped
     print(
-        f"device {args.device}, ball-ball model {args.bb_model}, steps of {dt * 1e3:.2f} ms until every table is at rest"
+        f"device {args.device}, ball-ball model {args.bb_model}, k_nap {args.k_nap}, "
+        f"steps of {dt * 1e3:.2f} ms until every table is at rest"
     )
     print(f"{'envs':>7} {'mean ms':>9} {'p50 ms':>8} {'max ms':>8} {'steps':>6} {'at rest ms':>11}")
     for n in args.envs:
-        sim = BallSim(n, device=args.device, bb_model=MODELS[args.bb_model])
+        sim = BallSim(n, params=args.params, device=args.device, bb_model=MODELS[args.bb_model])
         sim.advance(dt)  # compile
         sim.strike(**random_shots(n, seed=0))
         times = []
