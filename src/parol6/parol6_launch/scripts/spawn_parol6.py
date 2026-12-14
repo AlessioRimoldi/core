@@ -48,7 +48,10 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene):
     count = 0
     step_count = 0
     robot: Articulation = scene["robot"]
-
+    # Start in the default pose and hold it with the PD position targets, with no effort.
+    default_q = robot.data.default_joint_pos.torch
+    robot.write_joint_position_to_sim_index(position=default_q)
+    robot.write_joint_velocity_to_sim_index(velocity=robot.data.default_joint_vel.torch)
 
     while sim.is_running() and (args_cli.max_steps < 0 or step_count < args_cli.max_steps):
 
@@ -61,7 +64,7 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene):
             print(f"JOINT VELOCITIES: {joint_vel}\n")
             print("="*30)
 
-        robot.actuators.target_command.set_effort_index(value=robot.data.default_joint_pos.torch)
+        robot.actuators.target_command.set_position_index(value=default_q)
         robot.write_data_to_sim()
         sim.step()
         step_count += 1
