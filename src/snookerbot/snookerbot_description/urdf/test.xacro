@@ -1,5 +1,0 @@
-<robot name="bp_test" xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:include filename="$(find snookerbot_description)/urdf/cue_end_effector.xacro"/>
-  <link name="world"/>
-  <xacro:cue_end_effector parent="world"><origin xyz="0 0 0"/></xacro:cue_end_effector>
-</robot>
