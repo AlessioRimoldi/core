@@ -54,6 +54,7 @@ def _detect_strike(
     axis_local: wp.vec3f,
     table_origin: wp.array[wp.vec3d],
     dt: T.Scalar,
+    ahead: int,
     pos: wp.array2d[T.vec2],
     vel: wp.array2d[T.vec2],
     state: wp.array2d[int],
@@ -78,6 +79,11 @@ def _detect_strike(
     Sets ``mask[e]`` and the cue state at contact when the tip reaches the ball, and the time
     budget the balls get for this step: all of ``dt``, the part of ``dt`` after the strike, or
     "until rest" when the environment fast-forwards its shots.
+
+    ``ahead`` is how many steps the balls are past the start of the sweep. 0 after the solver step
+    (``step``): the balls are at the start of the swept interval and cover it. 1 in a callback that
+    runs before the solver step (``substep``): the sweep covers the previous substep, the balls are
+    already at its end, and a struck ball must also cover the coming substep.
     """
     e = wp.tid()
     zero = T.Scalar(0.0)
@@ -103,6 +109,8 @@ def _detect_strike(
     R = params[e, T.P_R]
     reach = R + r_tip
     c = table_origin[e] + wp.vec3d(pos[e, T.CUE_BALL][0], pos[e, T.CUE_BALL][1], R)
+    # The sweep starts where the ball was at the start of the swept interval.
+    c = c - T.Scalar(ahead) * dt * wp.vec3d(vel[e, T.CUE_BALL][0], vel[e, T.CUE_BALL][1], zero)
     # First s in [0, 1] where the dome reaches the ball, coming from outside. The sweep is relative
     # to the ball, which may itself be moving (it leaves faster than the cue follows).
     d = p1 - p0 - dt * wp.vec3d(vel[e, T.CUE_BALL][0], vel[e, T.CUE_BALL][1], zero)
@@ -129,7 +137,7 @@ def _detect_strike(
     if fast_forward[e] == 1:
         budget[e] = T.Scalar(T.T_INF)
     else:
-        budget[e] = dt * (one - s)
+        budget[e] = dt * (one + T.Scalar(ahead) - s)
 
 
 @wp.kernel(enable_backward=False)
@@ -263,7 +271,7 @@ class NewtonBallCoupling:
             device=self.model.device,
         )
 
-    def strike_and_advance(self, state: newton.State, dt: float):
+    def strike_and_advance(self, state: newton.State, dt: float, ahead: int = 0):
         """Detect a tip strike over the last ``dt``, apply it to the cue ball and advance the balls.
 
         Only kernel launches with fixed shapes and no transfers to the host, so the call can be
@@ -283,6 +291,7 @@ class NewtonBallCoupling:
                 self.axis_local,
                 self.table_origin,
                 dt,
+                ahead,
                 sim.pos,
                 sim.vel,
                 sim.state,
@@ -329,11 +338,13 @@ class NewtonBallCoupling:
     def substep(self, state: newton.State, dt: float):
         """For a force callback that runs before every solver substep (Isaac Lab's Newton backend).
 
-        Detects a strike over the previous substep, advances the balls by ``dt`` and adds the
-        recoil to ``state.body_f`` for the coming substep. Ball poses are written separately, once
-        per environment step, with ``write_ball_poses``. Graph-capturable.
+        ``state`` is at the start of the coming substep, so the strike is detected over the
+        previous substep and a struck ball is advanced to the end of the coming one. Advances the
+        balls by ``dt`` and adds the recoil to ``state.body_f`` for the coming substep. Ball poses
+        are written separately, once per environment step, with ``write_ball_poses``.
+        Graph-capturable.
         """
-        self.strike_and_advance(state, dt)
+        self.strike_and_advance(state, dt, ahead=1)
         self.apply_recoil(state, dt)
 
     def write_ball_poses(self, state: newton.State):

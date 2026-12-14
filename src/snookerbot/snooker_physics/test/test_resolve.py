@@ -88,8 +88,12 @@ def test_random_impacts_conserve_momentum_and_lose_energy(device, model):
     before = kinetic_energy(vi, wi) + kinetic_energy(vj, wj)
     after = kinetic_energy(vi1, wi1) + kinetic_energy(vj1, wj1)
     assert np.all(after[closing] <= before[closing] + 1e-12)
-    # the balls separate afterwards, and spin about the line of centres is untouched
-    assert np.all(np.sum((vj1 - vi1) * n, 1)[closing] > 0)
+    # the balls separate at e times the closing speed (at least V_SEP_MIN), and spin about the line
+    # of centres is untouched
+    v_n0 = np.sum((vi - vj) * n, 1)
+    e = P.e_bb - P.ke_bb * v_n0
+    np.testing.assert_allclose(np.sum((vj1 - vi1) * n, 1)[closing],
+                               np.maximum(e * v_n0, T.V_SEP_MIN)[closing], atol=1e-12)
     n3 = np.concatenate([n, np.zeros((k, 1))], 1)
     np.testing.assert_allclose(np.sum(wi1 * n3, 1), np.sum(wi * n3, 1), atol=1e-11)
 

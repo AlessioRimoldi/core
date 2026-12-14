@@ -157,7 +157,8 @@ pixi run -e oracle python src/snookerbot/snooker_physics/tools/gen_pooltool_fixt
 ```
 
 Agreement with pooltool (GitHub main, commit pinned in `pyproject.toml`): motion, elastic
-ball-ball impacts and the level-cue strike to 1e-10; the Mathavan cushion model to 0.1 %;
+ball-ball impacts and the level-cue strike to 1e-10 (spins to 1e-9); the Mathavan cushion model
+to 0.1 % in velocity and 0.2 % in spin, both integrated with 4,000 steps;
 two-ball shots to 0.1 mm. Known differences: pooltool scales ball-ball friction by `e` where we
 use `(1 + e)/2`, and it separates colliding balls by 1 micrometre where we do not.
 
@@ -168,8 +169,8 @@ float64 rate is 1/64 of its float32 rate) and one core of its CPU. Training will
 which runs float64 at full rate; those numbers are still to be measured. The nap is on by
 default (`k_nap` = 0.15); "no nap" is `k_nap` = 0.
 
-**In Isaac Lab** (`tools/run_rig_env.py`, 4,096 envs, env step = 4 decimation x 2 substeps of
-1/240 s, all in a captured CUDA graph), mean env step (max):
+**In Isaac Lab** (`tools/run_rig_env.py`, 4,096 envs, env step = 4 decimation x one 1/240 s
+physics step of 2 solver substeps of 1/480 s, all in a captured CUDA graph), mean env step (max):
 
 | Scene | Ball physics off | Real-time balls, no nap / nap | Fast-forward, no nap / nap |
 |---|---|---|---|

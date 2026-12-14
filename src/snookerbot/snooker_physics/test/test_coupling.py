@@ -1,13 +1,16 @@
 """The Newton coupling, checked on the test rig (cue on a sliding joint, no robot)."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+import warp as wp
 
 newton = pytest.importorskip("newton")
 
 from snooker_physics import BallParams  # noqa: E402
 from snooker_physics import types as T  # noqa: E402
-from snooker_physics.coupling import CUE_TIP_OFFSET, build_rig_scene  # noqa: E402
+from snooker_physics.coupling import CUE_TIP_OFFSET, NewtonBallCoupling, build_rig_scene  # noqa: E402
 from snooker_physics.sim import BallSim  # noqa: E402
 
 P = BallParams()
@@ -254,3 +257,45 @@ def test_coupled_step_runs_inside_a_cuda_graph(device, fast_forward):
     assert np.linalg.norm(eager[0][0, T.CUE_BALL]) > 0.05  # the cue ball was struck and moved
     for a, b in zip(eager, graph, strict=True):
         np.testing.assert_allclose(a, b, atol=1e-6)
+
+
+def fake_cue_state(device, apex_x, v):
+    """Stand-in for a Newton state: body 0 is the cue, its tip apex at (apex_x, 0, R), moving at v along +x."""
+    n = 1 + T.NUM_BALLS
+    q = np.zeros((n, 7), np.float32)
+    q[:, 6] = 1.0  # identity rotation
+    q[0, :3] = [apex_x - CUE_TIP_OFFSET, 0.0, P.R]
+    qd = np.zeros((n, 6), np.float32)
+    qd[0, :3] = [v, 0.0, 0.0]
+    return SimpleNamespace(body_q=wp.array(q, dtype=wp.transformf, device=device),
+                           body_qd=wp.array(qd, dtype=wp.spatial_vectorf, device=device),
+                           body_f=wp.zeros(n, dtype=wp.spatial_vectorf, device=device))
+
+
+@pytest.mark.parametrize("order", ["step", "substep"])
+def test_real_time_strike_keeps_the_ball_clock_on_the_robot_clock(device, order):
+    """After a strike at t*, the shot clock reads t_k - t* once the robot is at t_k, in both call orders.
+
+    step: called after the solver step, with the state at t_k. substep: Isaac Lab's force callback,
+    called before the solver substep with the state still at t_{k-1}. No solver: the cue moves on a
+    prescribed path at constant speed.
+    """
+    dt, v, t_star = 1 / 480, 2.0, 3.3 / 480  # the apex reaches the ball 0.3 of the way into substep 4
+    sim = BallSim(1, device=device)
+    on_table = np.zeros(T.NUM_BALLS, dtype=bool)
+    on_table[T.CUE_BALL] = True
+    sim.reset(np.zeros((T.NUM_BALLS, 2)), on_table)
+    sim.fast_forward.zero_()
+    model = SimpleNamespace(device=wp.get_device(device), body_com=wp.zeros(1 + T.NUM_BALLS, dtype=wp.vec3f, device=device))
+    coupling = NewtonBallCoupling(model, sim, np.array([0]), np.arange(1, 1 + T.NUM_BALLS))
+    x0 = -P.R - v * t_star
+    struck = False
+    for k in range(1, 11):
+        if order == "step":
+            coupling.step(fake_cue_state(device, x0 + v * k * dt, v), dt)
+        else:
+            coupling.substep(fake_cue_state(device, x0 + v * (k - 1) * dt, v), dt)
+        struck = struck or bool(coupling.mask.numpy()[0])
+        if struck:  # float32 body poses limit t* to ~1e-7 s; the bug was a whole substep (2e-3 s)
+            assert float(sim.time.numpy()[0]) == pytest.approx(k * dt - t_star, abs=1e-6)
+    assert struck
