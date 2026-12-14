@@ -9,4 +9,8 @@ __pycache__
 .pixi
 .pytest_cache
 log
+*.npz
 src/snookerbot/legacy
+res/
+out/
+*_cache
