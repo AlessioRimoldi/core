@@ -1,12 +1,12 @@
 # CORE: Robotics Training & Simulation Stack
 
-Infrastructure for training, evaluating, and deploying robot policies using **ROS2 Jazzy**, **MuJoCo** physics simulation, and **Docker Compose**.
+Infrastructure for training, evaluating, and deploying robot policies using **ROS2_Control, IsaacLab, mjlab** and **Docker Compose**.
 
 ## Prerequisites
 
 - Docker & Docker Compose
 - X11 (for MuJoCo rendering)
-- *(Optional)* NVIDIA GPU + [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) for GPU acceleration
+- NVIDIA GPU + [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) for GPU acceleration
 
 Make sure your user is in the `docker` group so you can run Docker without `sudo`:
 
@@ -25,6 +25,7 @@ After cloning the repo, run the setup script to create a virtual environment, in
 ```
 
 This will:
+
 1. Create a `.venv/` Python virtual environment
 2. Install project dependencies from `pyproject.toml`
 3. Install and activate [pre-commit](https://pre-commit.com/) hooks
@@ -35,6 +36,7 @@ Pre-commit runs automatically on every `git commit`. To run all checks manually:
 source .venv/bin/activate
 pre-commit run --all-files
 ```
+
 After this run:
 
 ```bash
@@ -53,11 +55,11 @@ xhost +local:docker
 
 This starts three services:
 
-| Service | Purpose | Port |
-|---------|---------|------|
-| `redis` | State/message store | 6379 |
+| Service    | Purpose                | Port |
+| ---------- | ---------------------- | ---- |
+|            |                        |      |
 | `mlflow` | Experiment tracking UI | 5000 |
-| `env` | ROS2 + MuJoCo runtime | — |
+| `env`    | ROS2 + MuJoCo runtime  | —   |
 
 On first startup, the `env` container automatically builds **all** ROS2 packages in `src/`. To speed up the initial build, you can limit it to a specific package (and its dependencies) by setting `ROBOT_PKG`:
 
@@ -74,12 +76,12 @@ To stop the network and remove the containers run
 ./docker.sh stop
 ```
 
-
 ## Connecting to the Container
 
 **VS Code (recommended):** Open the Command Palette (`Ctrl+Shift+P`) → *Dev Containers: Attach to Running Container* → select `env`.
 
 **Terminal:**
+
 ```bash
 docker exec -it env bash
 ```
@@ -106,6 +108,7 @@ ros2 launch [robot-name]_launch [robot-name].launch.py rviz:=false
 ```
 
 The launch file starts:
+
 - `robot_state_publisher` — publishes URDF to `/robot_description`
 - `ros2_control_node` — controller manager with the hardware interface
 - `joint_state_broadcaster` — publishes `/joint_states` at 100 Hz
@@ -114,6 +117,7 @@ The launch file starts:
 - `scene_marker_publisher` — publishes `/scene_markers` MarkerArray (when `scene_file` is set)
 
 Verify it's working:
+
 ```bash
 ros2 topic echo /joint_states
 ```
@@ -121,6 +125,7 @@ ros2 topic echo /joint_states
 ## Rebuilding After Code Changes
 
 C++ changes (hardware interface, backends) require a rebuild:
+
 ```bash
 # Build all packages
 ./docker.sh build-packages
@@ -131,6 +136,7 @@ C++ changes (hardware interface, backends) require a rebuild:
 ```
 
 To rebuild the Docker image itself (e.g. after changing the Dockerfile or pip dependencies):
+
 ```bash
 ./docker.sh build
 ./docker.sh build -g  # GPU image
@@ -166,6 +172,7 @@ python -m core_rl.train --robot parol6 --task joint_tracking --algo ppo \
 ```
 
 Training outputs are saved to `/ros2_ws/core/models/` (mounted at `docker/data/models/` on the host) and include:
+
 - ONNX policy (with observation normalizer, policy MLP, and PD controller baked in)
 - Eval rollout videos (when `--record-video` is used)
 
@@ -182,16 +189,16 @@ Create a Python file in `src/common/rl/core_rl/tasks/` with a `@register_task("n
 
 ### Code Quality Hooks
 
-| Hook | Language | Purpose |
-|------|----------|---------------------------------------------|
-| `trailing-whitespace` | All | Remove trailing whitespace |
-| `end-of-file-fixer` | All | Ensure files end with a newline |
-| `black` | Python | Auto-format Python code (line length 120) |
-| `ruff` | Python | Linting, import sorting, style enforcement |
-| `clang-format` | C++ | Auto-format C/C++ (Google style, 120 cols) |
-| `cpplint` | C++ | Google-style C++ linting |
-| `cmake-format` | CMake | Auto-format CMakeLists.txt |
-| `shellcheck` | Shell | Lint shell scripts |
+| Hook                    | Language | Purpose                                    |
+| ----------------------- | -------- | ------------------------------------------ |
+| `trailing-whitespace` | All      | Remove trailing whitespace                 |
+| `end-of-file-fixer`   | All      | Ensure files end with a newline            |
+| `black`               | Python   | Auto-format Python code (line length 120)  |
+| `ruff`                | Python   | Linting, import sorting, style enforcement |
+| `clang-format`        | C++      | Auto-format C/C++ (Google style, 120 cols) |
+| `cpplint`             | C++      | Google-style C++ linting                   |
+| `cmake-format`        | CMake    | Auto-format CMakeLists.txt                 |
+| `shellcheck`          | Shell    | Lint shell scripts                         |
 
 ## Project Structure
 
@@ -232,6 +239,7 @@ objects:
 ```
 
 Pass the filename (resolved from `parol6_launch/config/`) or an absolute path:
+
 ```bash
 ros2 launch parol6_launch parol6.launch.py scene_file:=scene.yaml
 ```
