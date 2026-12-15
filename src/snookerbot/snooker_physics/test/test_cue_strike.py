@@ -1,8 +1,9 @@
 """Cue strike against the published closed forms it contains as limits."""
 
 import numpy as np
+import pytest
 
-from snooker_physics import BallParams
+from snooker_physics import BallParams, TableSpec
 from snooker_physics import types as T
 from snooker_physics.sim import BallSim
 
@@ -104,3 +105,62 @@ def test_mask_selects_environments(device):
     sim.strike(speed=2.0, azimuth=0.0, mask=[1, 0, 1])
     moving = np.linalg.norm(sim.vel.numpy()[:, T.CUE_BALL], axis=1) > 0
     assert list(moving) == [True, False, True]
+
+
+def red_rolling_up_the_table(device, params):
+    """One environment: the cue ball at rest and red 1 rolling at 1.5 m/s towards the top cushion."""
+    sim = BallSim(1, params=params, device=device)
+    pos = np.zeros((T.NUM_BALLS, 2))
+    pos[T.CUE_BALL] = [0.3, -1.0]
+    on_table = np.zeros(T.NUM_BALLS, dtype=bool)
+    on_table[[T.CUE_BALL, 1]] = True
+    sim.reset(pos, on_table)
+    vel, omega, state = sim.vel.numpy(), sim.omega.numpy(), sim.state.numpy()
+    vel[0, 1] = [0.0, 1.5]
+    omega[0, 1] = [-1.5 / params.R, 0.0, 0.0]
+    state[0, 1] = T.ROLLING
+    sim.vel.assign(vel)
+    sim.omega.assign(omega)
+    sim.state.assign(state)
+    sim.invalidate_cache()
+    return sim
+
+
+def test_miscue_while_a_ball_moves_keeps_its_events_on_time(device):
+    """A miscue restarts the shot clock, so the moving red's cached events must be rebuilt.
+
+    Before the fix the red's cushion contact stayed cached at its old absolute time and fired 0.5 s
+    late, after the red had passed 0.67 m through the cushion.
+    """
+    params = BallParams(k_nap=0.0)
+    y_nose = TableSpec().length / 2 - params.R * np.sqrt(1 - params.sin_theta**2)
+    dt = 1 / 120
+
+    def miscue_then_roll(reset_cache_by_hand):
+        sim = red_rolling_up_the_table(device, params)
+        for _ in range(60):  # 0.5 s
+            sim.advance(dt)
+        sim.strike(speed=1.0, azimuth=np.pi / 2, side=0.9)  # beyond the 0.5 R miscue limit
+        assert sim.status.numpy()[0] & T.ST_MISCUE
+        assert sim.cache_valid.numpy()[0] == 0
+        if reset_cache_by_hand:
+            sim.invalidate_cache()
+        y = []
+        for _ in range(360):
+            sim.advance(dt)
+            y.append(sim.pos.numpy()[0, 1, 1])
+        cushion = next(ev["time"] for ev in sim.events(0) if ev["type"] == "cushion")
+        return max(y), cushion
+
+    max_y, cushion = miscue_then_roll(False)
+    _, cushion_ref = miscue_then_roll(True)
+    assert max_y <= y_nose + 1e-9
+    assert cushion == pytest.approx(cushion_ref, abs=1e-12)
+
+
+def test_strike_clears_the_previous_shots_status_flags(device):
+    sim = BallSim(1, device=device)
+    left_over = T.ST_LOG_OVERFLOW | T.ST_REFINE_CAP | T.ST_ZERO_TIME_CASCADE | T.ST_EVENT_CAP
+    sim.status.assign(np.array([left_over], dtype=np.int32))
+    sim.strike(speed=0.3, azimuth=0.0)
+    assert sim.rollout().status[0] == T.ST_AT_REST

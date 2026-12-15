@@ -85,9 +85,10 @@ def strike(
 
     ``contact`` is the contact point relative to the ball centre (length R). ``recoil`` receives
     the impulse on the cue (-P) and ``bed_impulse`` the impulse the bed absorbed.
-    A strike starts a new shot in that environment: the shot time, event log and shot summary
-    are cleared, ``shot_active`` is set, and ``shot_done`` is set once the balls are at rest
-    again (also after a miscue).
+    A strike starts a new shot in that environment: the shot time, event log, status flags and
+    shot summary are cleared and the event cache is invalidated (also on a miscue, as other balls
+    may still be moving), ``shot_active`` is set, and ``shot_done`` is set once the balls are at
+    rest again (also after a miscue).
     """
     e = wp.tid()
     zero = Scalar(0.0)
@@ -114,6 +115,8 @@ def strike(
     potted_mask[e] = 0
     shot_active[e] = 1
     shot_done[e] = 0
+    cache_valid[e] = 0  # cached event times are on the old shot clock, also after a miscue
+    flags = 0  # every status flag describes one shot
 
     inertia = Scalar(0.4) * p.m * p.R * p.R
     eye = wp.identity(n=3, dtype=Scalar)
@@ -145,7 +148,6 @@ def strike(
     vel[e, CUE_BALL] = v_new
     omega[e, CUE_BALL] = w_new
     state[e, CUE_BALL] = classify(v_new, w_new, p)
-    cache_valid[e] = 0
     recoil[e] = -impulse
     bed_impulse[e] = -impulse[2]
     status[e] = flags
