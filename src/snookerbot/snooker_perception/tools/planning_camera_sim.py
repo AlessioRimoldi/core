@@ -27,7 +27,6 @@ sys.path[:0] = [str(ROOT), str(ROOT.parent / "snooker_physics")]
 
 from snooker_perception.camera import CameraModel  # noqa: E402
 from snooker_perception.geometry import backproject, fuse, tag_corners, view_covariance, views  # noqa: E402
-
 from snooker_physics.table import TableSpec  # noqa: E402
 
 R = 0.02625  # ball radius [m]

@@ -232,6 +232,7 @@ def place_tags(out_dir: Path):
     import cv2
     import omni.usd
     from pxr import Gf, Sdf, UsdGeom, UsdShade, Vt
+
     from snooker_perception.geometry import TAG_SIZE, tag_corners
     from snooker_perception.tags import CELLS, marker_image
 

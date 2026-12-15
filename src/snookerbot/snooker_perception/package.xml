@@ -10,6 +10,14 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
+  <exec_depend>snooker_physics</exec_depend>
+  <exec_depend>snooker_table_description</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <!-- trimesh and warp (NVIDIA Warp) come from the pixi environment, which has no rosdep keys for them -->
+
   <export>
     <build_type>ament_cmake</build_type>
   </export>

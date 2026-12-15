@@ -1,7 +1,9 @@
+import cv2
 import numpy as np
 import pytest
+
 from snooker_perception.camera import CameraModel
-from snooker_perception.detection import fit_centre, fit_cone, sphere_box
+from snooker_perception.detection import fit_centre, fit_cone, silhouette, sphere_box
 from snooker_perception.sensor import expose
 from snooker_perception.synthetic import sphere_image
 
@@ -25,8 +27,22 @@ def test_cone_fit_recovers_the_sphere_centre_direction():
     d, a, alpha = tangent_rays(C, 200, rng)
     ax, al, res = fit_cone(d, d.mean(0), alpha * 1.1, 3000.0)
     assert np.linalg.norm(ax - a) < 1e-12 and al == pytest.approx(alpha, abs=1e-12)
-    # the centre of the image ellipse is not the projection of the centre: the cone axis is
-    assert np.linalg.norm(d.mean(0) / np.linalg.norm(d.mean(0)) - a) > 1e-5
+
+
+def test_image_ellipse_centre_is_not_the_projected_ball_centre():
+    """Why the cone fit is needed: off axis, perspective moves the outline's centre outwards.
+
+    The ball centre projects onto the cone axis, not onto the centre of the ellipse in the image.
+    """
+    cam = CameraModel.from_catalogue("imx540_colour", "kowa_lm8fc24m", 8.0)
+    for C, lo, hi in (([0.0, 0.0, 1.3], 0.0, 1e-3), ([0.4, -0.2, 1.3], 0.2, 1.0)):
+        C = np.array(C)
+        a = C / np.linalg.norm(C)
+        (cx, cy), _, _ = cv2.fitEllipse(silhouette(cam, a, np.arcsin(R / np.linalg.norm(C))).astype(np.float32))
+        shift = np.array([cx, cy]) - cam.project_camera(a[None])[0]
+        assert lo <= np.linalg.norm(shift) <= hi
+        if lo > 0:  # outwards, along the ball's direction in the image
+            assert shift @ C[:2] / (np.linalg.norm(shift) * np.linalg.norm(C[:2])) > 0.99
 
 
 @pytest.mark.parametrize(("sensor", "bands"), [

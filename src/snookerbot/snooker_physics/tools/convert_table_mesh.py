@@ -19,7 +19,8 @@
 3. The USD and its textures are copied to snooker_table_description/usd/ with relative texture
    paths, and checked: bounds against TableSpec, and every referenced file present.
 
-Intermediate files stay in models/snooker_table/ (docker/data/models on the host). The output is
+Intermediate files stay in models/snooker_table/ (docker/data/models on the host). The fitted
+GLB is also copied to snooker_table_description/meshes/ for snooker_perception. The output is
 tracked with Git LFS. View it with tools/view_table.py. Its materials use the RTX renderer's MDL
 shaders, which the Newton GL viewer does not show.
 """
@@ -40,6 +41,7 @@ DAE = Path(__file__).resolve().parents[2] / "legacy/table/models/snooker_table/s
 WORK = Path(__file__).resolve().parents[4] / "models/snooker_table"
 TABLE_USD = Path(__file__).resolve().parents[2] / "snooker_table_description/usd/snooker_table.usd"
 AS_MODELLED_USD = TABLE_USD.parent / "as_modelled/snooker_table.usd"
+TABLE_GLB = TABLE_USD.parents[1] / "meshes/snooker_table.glb"  # for snooker_perception (table edges, occlusion)
 BED_Z = 0.85  # bed top in the model
 # DAE frame -> table frame: turn -90 deg about z, bed top to z = 0
 TO_TABLE_FRAME = np.array([[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, -BED_Z], [0.0, 0.0, 0.0, 1.0]])
@@ -203,6 +205,10 @@ def main():
     args = parser.parse_args()
     work, target = (WORK / "as_modelled", AS_MODELLED_USD) if args.as_modelled else (WORK, TABLE_USD)
     glb = to_gltf(work, args.force, not args.as_modelled)
+    if not args.as_modelled:
+        TABLE_GLB.parent.mkdir(exist_ok=True)
+        shutil.copyfile(glb, TABLE_GLB)
+        TABLE_GLB.chmod(0o644)
 
     from isaaclab.app.sim_launcher import launch_simulation
     from isaaclab.sim import SimulationCfg

@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+
 from snooker_perception.camera import CameraModel
 from snooker_perception.sensor import demosaic, electrons_per_unit, expose, planes, to_electrons
 

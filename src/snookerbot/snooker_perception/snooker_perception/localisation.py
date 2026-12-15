@@ -308,7 +308,9 @@ class Result:
 def refine(cam: CameraModel, grey: np.ndarray, X: np.ndarray, T: np.ndarray, Rwc, c, windows,
            tags=None, tag_sigma: float = 0.3, edge_sigma: float = 0.3, iters: int = 3):
     """Robust Gauss-Newton on point-to-edge distances (and tag corner residuals). tags: (model (M, 3),
-    detected (M, 2)). Returns (Rwc, c, inlier count, robust RMS [px])."""
+    detected (M, 2)). Returns (Rwc, c, inlier count, robust RMS [px]); the pose sigmas are left in
+    ``refine.last_cov`` (infinite when a window finds too few edges)."""
+    refine.last_cov = (np.inf, np.inf)
     rvec, tvec = cv2.Rodrigues(Rwc)[0], (-Rwc @ c).reshape(3, 1)
     n_in, rms = 0, np.nan
     for window in windows:
@@ -334,8 +336,9 @@ def refine(cam: CameraModel, grey: np.ndarray, X: np.ndarray, T: np.ndarray, Rwc
                 rows_J.append(Jt)
                 rows_r.append((uvt - tags[1]).ravel())
                 rows_w.append(np.full(Jt.shape[0], 1 / tag_sigma**2))
-            if not rows_J:
-                return cv2.Rodrigues(rvec)[0], c, 0, np.nan
+            if not rows_J:  # nothing found: the pose reached so far, marked as failed
+                R = cv2.Rodrigues(rvec)[0]
+                return R, (-R.T @ tvec).ravel(), 0, np.nan
             Jm, rv, wv = np.vstack(rows_J), np.concatenate(rows_r), np.concatenate(rows_w)
             A = Jm.T @ (wv[:, None] * Jm)
             delta = np.linalg.solve(A + 1e-6 * np.diag(np.diag(A)) + 1e-9 * np.eye(6), -Jm.T @ (wv * rv))

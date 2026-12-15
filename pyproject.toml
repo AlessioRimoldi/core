@@ -58,7 +58,7 @@ fetch-robot-descriptions = "bash scripts/fetch_robot_descriptions.sh"
 
 # Tools
 [tool.pytest.ini_options]
-testpaths = ["src/snookerbot/snooker_physics/test"]
+testpaths = ["src/snookerbot/snooker_physics/test", "src/snookerbot/snooker_perception/test"]
 pythonpath = ["src/snookerbot/snooker_physics"]
 
 [tool.ruff]
@@ -80,7 +80,7 @@ ignore = ["E501"]  # line length handled by black
 "src/snookerbot/snooker_perception/**" = ["N803", "N806", "N812"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["core_rl", "snooker_physics"]
+known-first-party = ["core_rl", "snooker_physics", "snooker_perception"]
 
 [tool.black]
 line-length = 120

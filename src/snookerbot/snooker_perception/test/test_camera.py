@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+
 from snooker_perception.camera import CameraModel, fit_distortion, load_parts
 
 
