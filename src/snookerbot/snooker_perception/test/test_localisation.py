@@ -75,3 +75,31 @@ def test_refine_returns_a_consistent_pose_when_a_window_finds_no_edges(monkeypat
     assert np.degrees(np.arccos(min(1.0, (np.trace(R) - 1) / 2))) > 1e-3  # the pose did move
     np.testing.assert_allclose(R, R12, atol=1e-12)
     np.testing.assert_allclose(c, c12, atol=1e-12)
+
+
+def test_rotation_sigma_is_a_true_angle_at_any_heading():
+    """refine's rotation sigma must be the angle the camera can turn, not the Rodrigues vector's
+    spread (1.25-1.53x larger for table views, which turn the camera by ~175 degrees)."""
+    from snooker_perception.localisation import _pose_sigmas
+
+    rng = np.random.default_rng(0)
+    Rwc, c = look_at([np.sin(np.radians(8)), np.cos(np.radians(8)), 0.2], [0.0, 0.0, 0.2 - np.tan(np.radians(10))])
+    rvec = cv2.Rodrigues(Rwc)[0]
+    tvec = -Rwc @ np.asarray(c, float)[:, None]
+    M = rng.normal(size=(6, 6))
+    A = M @ M.T * 1e8 + np.eye(6) * 1e6  # a normal matrix with correlated, uneven sigmas
+    _, s_rot = _pose_sigmas(A, rvec, tvec, 1.0)
+    cov = np.linalg.inv(A)
+    turns = []
+    for d in rng.multivariate_normal(np.zeros(6), cov, 20000):
+        rel = Rwc.T @ cv2.Rodrigues(rvec + d[:3, None])[0]  # small turns: the skew part is the rotation vector
+        turns.append(0.5 * np.array([rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0], rel[1, 0] - rel[0, 1]]))
+    sampled = np.degrees(np.sqrt(np.linalg.eigvalsh(np.cov(np.array(turns).T)).max()))
+    assert abs(s_rot / sampled - 1) < 0.05, (s_rot, sampled)
+
+
+def test_localise_without_edges_or_tags_is_not_ok():
+    cam = CameraModel.from_catalogue("imx540_colour", "kowa_lm8fc24m", 8.0)
+    Rwc, c = look_at([0.0, -1.8, 0.5], [0.0, -0.3, 0.0])
+    result = localise(cam, np.zeros((cam.height, cam.width), np.float32), None, None, Rwc, c)
+    assert not result.ok

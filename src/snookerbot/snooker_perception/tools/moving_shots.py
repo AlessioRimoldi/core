@@ -74,7 +74,10 @@ def try_shot(xy, labels, target, spec, window):
     launch = dict(vel=sim.vel.numpy()[0, 0].copy(), omega=sim.omega.numpy()[0, 0].copy())
     res = sim.rollout()
     ev = sim.events(0)
-    if res.potted_mask[0] or res.status[0] & (T.ST_EVENT_CAP | T.ST_MISCUE):
+    # rollout relaunches past the event cap; what can go wrong is an incomplete event log (the truth),
+    # an event-loop flag, or a shot still moving at the end
+    bad = T.ST_MISCUE | T.ST_LOG_OVERFLOW | T.ST_ZERO_TIME_CASCADE | T.ST_REFINE_CAP
+    if res.potted_mask[0] or res.status[0] & bad or not res.status[0] & T.ST_AT_REST:
         return None
     early = [e for e in ev if e["time"] <= window]
     if not any(e["type"] == "ball-ball" and 0 in (e["a"], e["b"]) for e in early):

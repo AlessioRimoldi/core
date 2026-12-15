@@ -82,9 +82,17 @@ def run_check(d):
         print(f"{name:34s} {e[:, 0].mean():8.3f} {e[:, 1].mean():8.3f} {np.abs(e).max():8.3f} {dr.mean():8.3f}")
 
 
-def load_view(path: Path):
-    """A saved view: camera model (with the chosen sensor and aperture) and the composite HDR image."""
+def load_view(path: Path, cam: CameraModel | None = None):
+    """A saved view (a dict of its arrays). With ``cam``, checks the view was rendered with that camera's
+    geometry (its saved K and distortion; the lens name for renders older than 2026-12-15)."""
     d = dict(np.load(path))
+    if cam is not None:
+        if "K" in d:
+            if not (np.allclose(d["K"], cam.K, rtol=0, atol=1e-6) and np.allclose(d["dist"], cam.dist, rtol=0, atol=1e-12)):
+                raise ValueError(f"{path.name} was rendered with another camera (f = {d['K'][0, 0]:.1f} px, "
+                                 f"evaluating with {cam.K[0, 0]:.1f} px): evaluate it in a run of its own")
+        elif "lens" in d and str(d["lens"]) != cam.lens.name:
+            raise ValueError(f"{path.name} was rendered with lens {d['lens']}, evaluating with {cam.lens.name}")
     return d
 
 
@@ -347,19 +355,19 @@ def run_planning(args):
         files = sorted(args.renders.glob(f"plan_l{k}_v*.npz"))
         if args.views is not None:
             files = [f for f in files if int(f.stem.split("_v")[1]) in args.views]
-        d0 = load_view(files[0])
-        model_true = d0["tag_corners"]
+        d0 = load_view(files[0], cam)
+        model_true = d0.get("tag_corners", np.zeros((0, 4, 3)))  # renders made with --no-tags have none
         T = len(model_true)
         e = np.concatenate([rng.normal(0, args.survey, (T, 1, 2)), rng.normal(0, args.survey, (T, 1, 1))], -1)
         believed = model_true + e
         cam_e = cam if args.true_pose else perturbed_camera(cam, rng, args.df, args.dpp)
         items = []
         for f in files:
-            d = load_view(f)
+            d = load_view(f, cam)
             img = compose_view(cam, d)
             raw = exposed(cam, img, fixed, rng)
             g = grey(cam, raw)
-            tags = detect_refined(g, grey8(cam, raw, g), det)
+            tags = detect_refined(g, grey8(cam, raw, g), det) if T else {}
             summary["views"] += 1
             summary.setdefault("tags_per_view", []).append(len(tags))
             for i, cs in tags.items():  # corner error against the exact projection
@@ -408,6 +416,9 @@ def run_planning(args):
               f"max {max(worst):.2f} mm", flush=True)
     ce = np.concatenate(corner_err).reshape(-1, 2) if corner_err else np.zeros((0, 2))
     worst = np.array([max(abs(b[2]), abs(b[3])) for b in ball_err]) * 1e3
+    if not len(worst) or not len(ce):
+        print(f"\nno ball placed (views posed from tags: {summary['posed']}/{summary['views']}); balls: {summary['balls']}")
+        return
     tpv = np.array(summary.get("tags_per_view", [0]))
     print(f"\nviews posed from tags: {summary['posed']}/{summary['views']} (tags per view: median {np.median(tpv):.0f}, "
           f"min {tpv.min()}, max {tpv.max()}); tag corners: RMS per axis {np.sqrt(np.mean(ce**2, 0)).round(3)} px, "
@@ -416,9 +427,11 @@ def run_planning(args):
     print(f"balls: {summary['balls']}, missed {summary['missed']} {summary.get('missed_by', {})}, wrong-label clusters {summary['wrong']} "
           f"({summary.get('wrong_multi', 0)} seen in 2+ views), extra clusters {summary['extra']} "
           f"({summary.get('extra_multi', 0)} seen in 2+ views)")
-    print(f"fused worst-axis error [mm]: median {np.median(worst):.2f}, 90th percentile {np.percentile(worst, 90):.2f}, "
-          f"max {worst.max():.2f}; within 0.5 mm: {np.mean(worst <= 0.5) * 100:.0f} %, "
-          f"within 1 mm: {np.mean(worst <= 1) * 100:.0f} %, within 3.3 mm: {np.mean(worst <= 3.3) * 100:.0f} %")
+    n_all = summary["balls"]  # shares over all balls: a missed ball counts as outside every bound
+    print(f"fused worst-axis error [mm] of the {len(worst)} found balls: median {np.median(worst):.2f}, 90th percentile "
+          f"{np.percentile(worst, 90):.2f}, max {worst.max():.2f}; of all {n_all} balls within 0.5 mm: "
+          f"{np.sum(worst <= 0.5) / n_all * 100:.0f} %, within 1 mm: {np.sum(worst <= 1) / n_all * 100:.0f} %, "
+          f"within 3.3 mm: {np.sum(worst <= 3.3) / n_all * 100:.0f} %")
     by_lab = {}
     for b in ball_err:
         by_lab.setdefault(b[1], []).append(max(abs(b[2]), abs(b[3])) * 1e3)
@@ -495,7 +508,11 @@ def run_moving(args):
             if args.views is not None and j not in args.views:
                 continue
             mv = np.load(f_mov)
-            bg = compose_view(cam, load_view(args.renders / f"bg_s{k}_v{j}.npz"))
+            if "pos" in mv:  # the truth these frames were rendered from
+                if str(mv["system"]) != args.system:
+                    raise ValueError(f"{f_mov.name} was rendered with --system {mv['system']}, not {args.system}")
+                t, pos, vel = mv["t"], mv["pos"], mv["vel"]
+            bg = compose_view(cam, load_view(args.renders / f"bg_s{k}_v{j}.npz", cam))
             Rwc, c, T_ = mv["Rwc"], mv["c"], int(mv["roi_tile"])
             for tile, (x0, y0), f, b in zip(mv["tiles"], mv["origins"], mv["frame"], mv["ball"], strict=True):
                 seen.setdefault((f, b), []).append(j)
@@ -521,7 +538,9 @@ def run_moving(args):
         obs_t, obs_b, obs_xy, obs_cov = [], [], [], []
         for (f, b), views in sorted(seen.items()):
             slot = idx[b]
-            straddle = any(int(e[0]) in contact_codes and slot in (int(e[1]), int(e[2])) and abs(e[3] - t[f]) < t_exp / 2 + 1e-4
+            # a contact of this ball within the exposure (cushion and jaw events hold a cushion index in e[2])
+            straddle = any(int(e[0]) in contact_codes and abs(e[3] - t[f]) < t_exp / 2 + 1e-4
+                           and (slot == int(e[1]) or (int(e[0]) == EVENT_CODE["ball-ball"] and slot == int(e[2])))
                            for e in ev)
             its = items.get((f, b), [])
             row = dict(shot=k, frame=f, t=t[f], ball=b, label=labels[b], speed=np.linalg.norm(vel[f, b]),
@@ -736,18 +755,24 @@ def run_localisation(args):
     station = any(len(u) > 1 for u in units)
     methods = ("tags", "edges", "tags+edges") + (("edges, station",) if station else ())
     print(cam.summary())
+    if units and load_view(units[0][0]).get("edges_full_res", True) is not True:  # (not saved before 2026-12-15)
+        print("note: these views keep no full-resolution cells along the table edges (render_sim --edges): the "
+              "edges are fitted on the 4x upsampled frame")
     print(f"{sum(map(len, units))} views in {len(units)} units; start level {args.level} {START_LEVELS[args.level]}; "
           f"model error {args.model_sigma * 1e3:.1f} mm; tag survey {args.survey * 1e3:.1f} mm")
     span_xy, span_yaw = 3 * START_LEVELS[args.level][0], 3 * START_LEVELS[args.level][1]
     rows = []
     for unit in units:
-        ds = [load_view(f) for f in unit]
+        ds = [load_view(f, cam) for f in unit]
         group = unit[0].stem.rsplit("_v", 1)[0] if "_v" in unit[0].stem else unit[0].stem
+        # the camera as calibrated (one calibration per station); images are rendered with the true one
+        cam_e = cam if args.true_pose else perturbed_camera(cam, rng, args.df, args.dpp)
         mrng = np.random.default_rng(zlib.crc32(f"{group}/{args.seed}".encode()))  # same model error per layout
         model = perturb(edges_true, mrng, args.model_sigma, args.model_sigma) if args.model_sigma else edges_true
-        T = len(ds[0]["tag_corners"])
-        believed = ds[0]["tag_corners"] + np.concatenate([mrng.normal(0, args.survey, (T, 1, 2)),
-                                                          mrng.normal(0, args.survey, (T, 1, 1))], -1)
+        tag_corners = ds[0].get("tag_corners", np.zeros((0, 4, 3)))  # renders made with --no-tags have none
+        T = len(tag_corners)
+        believed = tag_corners + np.concatenate([mrng.normal(0, args.survey, (T, 1, 2)),
+                                                 mrng.normal(0, args.survey, (T, 1, 1))], -1)
         rels = [(d["Rwc"] @ ds[0]["Rwc"].T, ds[0]["Rwc"] @ (d["c"] - ds[0]["c"])) for d in ds]  # known arm moves
         if args.arm_deg or args.arm_mm:  # the arm's moves as the robot knows them: small errors per move
             from scipy.spatial.transform import Rotation
@@ -763,7 +788,7 @@ def run_localisation(args):
             imgs.append((raw, g, detect_refined(g, grey8(cam, raw, g), det)))
         st = None
         if len(ds) > 1:
-            res, vposes = localise_station(cam, [g for _, g, _ in imgs], model, occ, rels, *S0, span_xy, span_yaw, rng=rng)
+            res, vposes = localise_station(cam_e, [g for _, g, _ in imgs], model, occ, rels, *S0, span_xy, span_yaw, rng=rng)
             st = (res.ok, vposes)
             e_st = pose_error(res.Rwc, res.c, ds[0]["Rwc"], ds[0]["c"])
             print(f"  station {group} {unit[0].stem[-3:]}: error {e_st[0]:.3f} deg {e_st[1]:.1f} mm; "
@@ -774,25 +799,40 @@ def run_localisation(args):
             poses = {}
             if st is not None:
                 poses["edges, station"] = (*st[1][j], st[0])
-            tp = solve_pose(tags, believed, cam)
+            tp = solve_pose(tags, believed, cam_e) if T else None
             poses["tags"] = (tp[0], tp[1], True) if tp is not None else (R0, c0, False)
-            r = localise(cam, g, model, occ, R0, c0, span_xy, span_yaw, rng=rng)
+            r = localise(cam_e, g, model, occ, R0, c0, span_xy, span_yaw, rng=rng)
             poses["edges"] = (r.Rwc, r.c, r.ok)
             ids = [i for i in tags if i < T]
             tag_obs = (believed[ids].reshape(-1, 3), np.stack([tags[i] for i in ids]).reshape(-1, 2)) if ids else None
             if tp is not None:  # tags give a good start: no coarse search needed
-                r2 = localise(cam, g, model, occ, tp[0], tp[1], tags=tag_obs, coarse=False, rng=rng)
+                r2 = localise(cam_e, g, model, occ, tp[0], tp[1], tags=tag_obs, coarse=False, rng=rng)
             else:
-                r2 = localise(cam, g, model, occ, R0, c0, span_xy, span_yaw, tags=tag_obs, rng=rng)
+                r2 = localise(cam_e, g, model, occ, R0, c0, span_xy, span_yaw, tags=tag_obs, rng=rng)
             poses["tags+edges"] = (r2.Rwc, r2.c, r2.ok)
             have = [m for m in methods if m in poses]  # a single-view unit has no station pose
             row = dict(view=f.stem, group=group, n_tags=len(ids), start=pose_error(R0, c0, d["Rwc"], d["c"]))
             for m in have:
                 row[m] = (*pose_error(poses[m][0], poses[m][1], d["Rwc"], d["c"]), poses[m][2])
-            # balls: fit once (detection uses the best pose available), then place with each method's pose
+            if "offset" not in d:
+                # planning map: each method finds the balls with its own pose and keeps every detection;
+                # report_map associates them across views as the robot would (no truth involved)
+                row["map"] = {}
+                for m in have:
+                    Rm, cm_, okm = poses[m]
+                    found = []
+                    if okm:
+                        for mm in measure(raw, cam_e, Rm, cm_, pal, spec, R):
+                            uv_i = cam_e.K[:2, :2] @ (mm.fit.axis[:2] / mm.fit.axis[2]) + cam_e.K[:2, 2]
+                            _, J, gg = backproject(Rm, cm_, cam_e.K, uv_i[None], R)
+                            found.append((mm.label, ball_position(mm.fit, Rm, cm_, R),
+                                          view_covariance(J, gg, np.hypot(0.2, 0.3), 2e-4)[0]))
+                    row["map"][m] = found
+            # aimed views: fit once with the best pose available; the target is found by matching to the
+            # truth (which ball is the target), then placed with each method's pose
             Rb, cb = next((poses[m][:2] for m in ("tags+edges", "edges", "tags", "edges, station")
                            if m in poses and poses[m][2]), (R0, c0))
-            meas = measure(raw, cam, Rb, cb, pal, spec, R)
+            meas = measure(raw, cam_e, Rb, cb, pal, spec, R) if "offset" in d else []
             uv_true, depth = cam.project(np.c_[d["balls_xy"], np.full(len(d["balls_xy"]), R)], d["Rwc"], d["c"])
             balls = []
             for mm in meas:
@@ -804,8 +844,8 @@ def run_localisation(args):
                 for m in have:
                     Rm, cm_, okm = poses[m]
                     xy = ball_position(mm.fit, Rm, cm_, R)
-                    uv_i = cam.K[:2, :2] @ (mm.fit.axis[:2] / mm.fit.axis[2]) + cam.K[:2, 2]
-                    _, J, gg = backproject(Rm, cm_, cam.K, uv_i[None], R)
+                    uv_i = cam_e.K[:2, :2] @ (mm.fit.axis[:2] / mm.fit.axis[2]) + cam_e.K[:2, 2]
+                    _, J, gg = backproject(Rm, cm_, cam_e.K, uv_i[None], R)
                     entry[m] = (xy, view_covariance(J, gg, np.hypot(0.2, 0.3), 2e-4)[0], okm)
                 balls.append(entry)
             row["balls"] = balls
@@ -842,52 +882,46 @@ def report_localisation(rows, methods):
         report_map(rows, methods)
 
 
-def robust_fuse(items, floor: float = 1e-3, gate: float = 9.2, rounds: int = 3):
-    """Covariance-weighted mean of per-view estimates [(xy, C)], dropping views whose Mahalanobis
-    distance (covariance plus a floor) exceeds the 99 % gate for 2 dof; None if nothing remains."""
-    keep = list(range(len(items)))
-    est = None
-    for _ in range(rounds):
-        if not keep:
-            return None
-        info = sum(np.linalg.inv(items[i][1]) for i in keep)
-        est = np.linalg.solve(info, sum(np.linalg.inv(items[i][1]) @ items[i][0] for i in keep))
-        new = [i for i in keep if (d := items[i][0] - est) @ np.linalg.solve(items[i][1] + floor**2 * np.eye(2), d) <= gate]
-        if new == keep:
-            break
-        keep = new
-    return est
-
-
 def report_map(rows, methods):
-    """Planning: fuse each layout's views with each method's poses; failed poses are skipped."""
+    """Planning: for each method, the detections of a layout's views (each found with that method's own
+    pose) are associated across views by label and distance (fuse_measurements), as the robot would do,
+    and only then scored against the truth. A ball counts as found if a cluster of its colour lies within
+    30 mm; missed balls count as failures in every share; clusters near no ball of their colour are
+    counted as wrong (another ball's colour within 30 mm) or extra (a phantom)."""
     from collections import defaultdict
 
-    print("\nplanning map: fused per-axis error of each ball [mm], views with a successful pose only")
-    print(f"{'method':11s} {'balls':>6s} {'median':>7s} {'p90':>6s} {'max':>6s} {'<=1 mm':>7s} {'<=3.3 mm':>9s}")
+    print("\nplanning map: fused per-axis error of each ball [mm]; shares over ALL balls (missed = failed)")
+    print(f"{'method':15s} {'found':>9s} {'median':>7s} {'p90':>6s} {'max':>6s} {'<=1 mm':>7s} {'<=3.3 mm':>9s} "
+          f"{'wrong':>6s} {'extra':>6s}")
     groups = defaultdict(list)
     for r in rows:
         groups[r["group"]].append(r)
     for m in methods:
-        worst = []
+        worst, wrong, extra = [], 0, 0
         for g in groups.values():
             xy_true, labels = g[0]["truth"]
-            per_ball = defaultdict(list)
-            for r in g:
-                for b in r["balls"]:
-                    xy, C, ok = b.get(m, (None, None, False))
-                    if ok:
-                        per_ball[b["k"]].append((xy, C))
-            for k in range(len(xy_true)):
-                est = robust_fuse(per_ball[k])
-                worst.append(np.abs(est - xy_true[k]).max() * 1e3 if est is not None else np.inf)
+            fused = fuse_measurements([item for r in g for item in r.get("map", {}).get(m, [])])
+            used = set()
+            for lab, xy in zip(labels, xy_true, strict=True):
+                cands = [(np.linalg.norm(f_[1] - xy), j) for j, f_ in enumerate(fused)
+                         if f_[0] == lab and j not in used and np.linalg.norm(f_[1] - xy) < 0.03]
+                if not cands:
+                    worst.append(np.inf)
+                    continue
+                _, j = min(cands)
+                used.add(j)
+                worst.append(np.abs(fused[j][1] - xy).max() * 1e3)
+            for j, f_ in enumerate(fused):
+                if j not in used:
+                    near = min(np.linalg.norm(f_[1] - xy) for xy in xy_true)
+                    wrong, extra = (wrong + 1, extra) if near < 0.03 else (wrong, extra + 1)
         w = np.array(worst)
         f = w[np.isfinite(w)]
-        if not len(f):  # no view of this method placed a ball
-            print(f"{m:11s} {0:3d}/{len(w):<3d}")
+        if not len(f):
+            print(f"{m:15s} {0:4d}/{len(w):<4d}")
             continue
-        print(f"{m:11s} {len(f):3d}/{len(w):<3d} {np.median(f):7.2f} {np.percentile(f, 90):6.2f} {f.max():6.2f} "
-              f"{np.mean(w <= 1) * 100:6.0f}% {np.mean(w <= 3.3) * 100:8.0f}%")
+        print(f"{m:15s} {len(f):4d}/{len(w):<4d} {np.median(f):7.2f} {np.percentile(f, 90):6.2f} {f.max():6.2f} "
+              f"{np.mean(w <= 1) * 100:6.0f}% {np.mean(w <= 3.3) * 100:8.0f}% {wrong:6d} {extra:6d}")
 
 
 def report_aimed_ranges(rows, methods):
@@ -944,12 +978,14 @@ def report_aimed_ranges(rows, methods):
             nrm = np.linalg.svd(pts - cen)[2][2]
             D_plane = (nrm @ cen) / (nrm @ tgt["axis"])
             out["plane through the balls"].append((tgt["axis"] * D_plane)[0] - cue_x - truth)
-    print(f"\naimed cue: target ball across the cue axis [mm] (missed views: {len(out.pop('missed', []))})")
-    print(f"{'range from':32s} {'n':>4s} {'median |e|':>11s} {'p90':>7s} {'<=0.1 mm':>9s} {'<=0.14 mm':>10s}")
+    n_views = len(rows)  # shares over every view: a missed target or a failed pose counts as outside the bounds
+    print(f"\naimed cue: target ball across the cue axis [mm] (missed views: {len(out.pop('missed', []))}; "
+          f"shares over all {n_views} views)")
+    print(f"{'range from':32s} {'n':>9s} {'median |e|':>11s} {'p90':>7s} {'<=0.1 mm':>9s} {'<=0.14 mm':>10s}")
     for k, v in out.items():
         a = np.abs(v) * 1e3
-        print(f"{k:32s} {len(a):4d} {np.median(a):11.3f} {np.percentile(a, 90):7.3f} {np.mean(a <= 0.1) * 100:8.0f}% "
-              f"{np.mean(a <= 0.1414) * 100:9.0f}%")
+        print(f"{k:32s} {len(a):4d}/{n_views:<4d} {np.median(a):11.3f} {np.percentile(a, 90):7.3f} "
+              f"{np.sum(a <= 0.1) / n_views * 100:8.0f}% {np.sum(a <= 0.1414) / n_views * 100:9.0f}%")
 
 
 ARM_LEVELS = [(0.0, 0.0), (0.01, 0.1), (0.03, 0.3), (0.1, 1.0)]  # error of each arm move: [deg], [mm]
@@ -964,7 +1000,8 @@ def run_aim_station(args):
       + sizes; + "balls on one plane");
     - table route: plane z = R with the station's pose from the table edges.
     Pass 1 reads the images (fits, station poses); pass 2 runs the rest for each arm-error level and
-    draw (--draws repeats the arm errors; the image noise is drawn once per station)."""
+    draw (--draws: a new image noise draw of every view and new arm errors). The bundle adjustment's
+    prior is the arm accuracy it assumes (--prior-deg/--prior-mm), not the simulated error level."""
     import zlib
     from collections import defaultdict
 
@@ -990,56 +1027,56 @@ def run_aim_station(args):
         units[f.stem.rsplit("_v", 1)[0]].append(f)
     names = sorted(units)[: args.limit] if args.limit else sorted(units)
     print(cam.summary())
-    print(f"{len(names)} stations x {len(units[names[0]])} views, {args.draws} arm-error draws; focus {focus:.2f} m; "
+    print(f"{len(names)} stations x {len(units[names[0]])} views, {args.draws} noise and arm-error draws; focus {focus:.2f} m; "
           f"start level {args.level}; model error {args.model_sigma * 1e3:.1f} mm; arm levels {ARM_LEVELS}")
     span_xy, span_yaw = 3 * START_LEVELS[args.level][0], 3 * START_LEVELS[args.level][1]
     stations, sizes = [], []
-    for name in names:  # pass 1: images
+    levels = list(dict.fromkeys(ARM_LEVELS + [tuple(lv) for lv in args.station_arm]))
+    for name in names:  # pass 1: images, a new noise draw of every view per draw
         files = sorted(units[name], key=lambda f: int(f.stem.rsplit("_v", 1)[1]))
-        ds = [load_view(f) for f in files]
+        ds = [load_view(f, cam) for f in files]
         rels_true = [(d["Rwc"] @ ds[0]["Rwc"].T, ds[0]["Rwc"] @ (d["c"] - ds[0]["c"])) for d in ds]
         xy_true, labels = ds[0]["balls_xy"], list(ds[0]["labels"])
         X0 = (np.c_[xy_true, np.full(len(xy_true), R)] - ds[0]["c"]) @ ds[0]["Rwc"].T  # truth, aiming frame
         uv0 = cam.project_camera(X0)
-        greys, meas = [], []
-        for d in ds:
-            img = defocus(cam, compose_view(cam, d), d, focus)
-            raw = exposed(cam, img, None, rng)
-            greys.append(grey(cam, raw))
-            meas.append(measure(raw, cam, None, None, pal, spec, R))
+        imgs = [defocus(cam, compose_view(cam, d), d, focus) for d in ds]  # deterministic: once per view
         rep = name.rsplit("_r", 1)[1]
-        balls = []  # the balls fitted in the aiming view, matched to the truth for scoring only
-        for m in meas[0]:
-            k = int(np.argmin(np.linalg.norm(uv0 - m.fit.uv, axis=1)))
-            if np.linalg.norm(uv0[k] - m.fit.uv) < 0.5 * cam.f_px * R / X0[k, 2] and all(b[1] != k for b in balls):
-                balls.append((m, k))
-                sizes.append((m.label, rep, float(np.linalg.norm(X0[k])), m.range_size / np.linalg.norm(X0[k]) - 1))
         k_t = int(ds[0]["target"])
-        i_cue = next((i for i, (_, k) in enumerate(balls) if k == 0), None)
-        i_tgt = next((i for i, (_, k) in enumerate(balls) if k == k_t), None)
         st = dict(name=name, rep=rep, label=labels[k_t], truth=float(X0[k_t, 0] - X0[0, 0]), D=float(np.linalg.norm(X0[k_t])),
-                  missed=i_cue is None or i_tgt is None)
-        if st["missed"]:
-            stations.append(st)
-            continue
+                  draws=[])
         mrng = np.random.default_rng(zlib.crc32(f"{name}/{args.seed}".encode()))
         model = perturb(edges_true, mrng, args.model_sigma, args.model_sigma) if args.model_sigma else edges_true
         S0 = start_pose(rng, ds[0]["Rwc"], ds[0]["c"], args.level)
-        arm = {}
-        for lv in ARM_LEVELS:
-            for dr in range(args.draws):
-                arm[(lv, dr)] = [rels_true[0]] + [(Rotation.from_rotvec(np.radians(rng.normal(0, lv[0], 3))).as_matrix() @ Q,
-                                                   dv + rng.normal(0, lv[1] * 1e-3, 3)) for Q, dv in rels_true[1:]]
-        table = {}
-        for lv in args.station_arm:  # the table route (first draw only: it is slow)
-            rels = arm[(tuple(lv), 0)]
-            r_st, _ = localise_station(cam, greys, model, occ, rels, *S0, span_xy, span_yaw, rng=rng)
-            table[tuple(lv)] = table_route(cam, r_st, balls[i_cue][0], balls[i_tgt][0])
-        st.update(balls=balls, meas=meas, i_cue=i_cue, i_tgt=i_tgt, arm=arm, table=table)
+        for dr in range(args.draws):
+            greys, meas = [], []
+            for img in imgs:
+                raw = exposed(cam, img, None, rng)
+                greys.append(grey(cam, raw))
+                meas.append(measure(raw, cam, None, None, pal, spec, R))
+            balls = []  # the balls fitted in the aiming view, matched to the truth for scoring only
+            for m in meas[0]:
+                k = int(np.argmin(np.linalg.norm(uv0 - m.fit.uv, axis=1)))
+                if np.linalg.norm(uv0[k] - m.fit.uv) < 0.5 * cam.f_px * R / X0[k, 2] and all(b[1] != k for b in balls):
+                    balls.append((m, k))
+                    sizes.append((m.label, rep, float(np.linalg.norm(X0[k])), m.range_size / np.linalg.norm(X0[k]) - 1))
+            i_cue = next((i for i, (_, k) in enumerate(balls) if k == 0), None)
+            i_tgt = next((i for i, (_, k) in enumerate(balls) if k == k_t), None)
+            if i_cue is None or i_tgt is None:
+                st["draws"].append(dict(missed=True))
+                continue
+            arm = {lv: [rels_true[0]] + [(Rotation.from_rotvec(np.radians(rng.normal(0, lv[0], 3))).as_matrix() @ Q,
+                                          dv + rng.normal(0, lv[1] * 1e-3, 3)) for Q, dv in rels_true[1:]] for lv in levels}
+            table = {}
+            if dr == 0:  # the table route (first draw only: it is slow)
+                for lv in args.station_arm:
+                    r_st, _ = localise_station(cam, greys, model, occ, arm[tuple(lv)], *S0, span_xy, span_yaw, rng=rng)
+                    table[tuple(lv)] = table_route(cam, r_st, balls[i_cue][0], balls[i_tgt][0])
+            st["draws"].append(dict(missed=False, balls=balls, meas=meas, i_cue=i_cue, i_tgt=i_tgt, arm=arm, table=table))
         stations.append(st)
-        print(f"{name}: {len(balls)} balls in the aiming view; target {labels[k_t]} at {st['D']:.2f} m", flush=True)
-    cases = [aim_station_estimates(st, sizes, cam, args.draws) for st in stations if not st["missed"]]
-    report_aim_station(cases, sum(st["missed"] for st in stations), len(stations))
+        print(f"{name}: target {labels[k_t]} at {st['D']:.2f} m; cue and target found in "
+              f"{sum(not d['missed'] for d in st['draws'])}/{args.draws} draws", flush=True)
+    cases = [aim_station_estimates(st, sizes, cam, (args.prior_deg, args.prior_mm)) for st in stations]
+    report_aim_station(cases, len(stations) * args.draws)
     if args.save:
         np.save(args.save, np.array(cases, dtype=object), allow_pickle=True)
 
@@ -1067,10 +1104,9 @@ def table_route(cam, r_st, cue, tgt):
     return v0, float(np.sqrt(var))
 
 
-def aim_station_estimates(st, sizes, cam, draws):
-    """All routes for one station, per arm level and draw: {(level, draw): {route: (offset, sigma)}}."""
-    from snooker_perception import bundle
-    from snooker_perception.geometry import triangulate
+def aim_station_estimates(st, sizes, cam, prior):
+    """All routes for one station, per arm level and draw: {(level, draw): {route: (offset, sigma)}}.
+    prior: (deg, mm), the arm accuracy the bundle adjustment assumes. Missed draws have no entry."""
 
     def calibrated(label, D0):  # size range with the colour's bias (linear in distance) from the other repeats
         rows = [(D, e) for lab, rp, D, e in sizes if lab == label and rp != st["rep"]] or \
@@ -1078,15 +1114,32 @@ def aim_station_estimates(st, sizes, cam, draws):
         coef = np.linalg.lstsq(np.array([[1, D] for D, _ in rows]), np.array([e for _, e in rows]), rcond=None)[0]
         return D0 / (1 + coef[0] + coef[1] * D0)
 
-    balls, meas, ic, it = st["balls"], st["meas"], st["i_cue"], st["i_tgt"]
-    out = dict(name=st["name"], truth=st["truth"], D=st["D"], label=st["label"], est={})
+    out = dict(name=st["name"], truth=st["truth"], D=st["D"], label=st["label"], est={}, arm={})
+    s_rot, s_t = np.radians(max(prior[0], 1e-4)), max(prior[1], 1e-3) * 1e-3
+    for dr, drw in enumerate(st["draws"]):
+        if drw["missed"]:
+            continue
+        out["est"].update(_draw_estimates(drw, dr, calibrated, cam, s_rot, s_t, out))
+    return out
+
+
+def _draw_estimates(drw, dr, calibrated, cam, s_rot, s_t, out):
+    """The routes of one noise draw, for every arm level of that draw."""
+    from snooker_perception import bundle
+    from snooker_perception.geometry import triangulate
+
+    balls, meas, ic, it = drw["balls"], drw["meas"], drw["i_cue"], drw["i_tgt"]
+    res_est = {}
     # apparent size, aiming view only
     Xs = [m.fit.axis * calibrated(m.label, m.range_size) for m, _ in balls]
     sig = [np.hypot(0.003 * np.linalg.norm(x) * abs(m.fit.axis[0]), np.linalg.norm(x) * 0.05 / cam.f_px)
            for x, (m, _) in zip(Xs, balls, strict=True)]
     size_est = (Xs[it][0] - Xs[ic][0], float(np.hypot(sig[it], sig[ic])))
-    for key, rels in st["arm"].items():
-        lv, dr = key
+    for lv, rels in drw["arm"].items():
+        if lv not in ARM_LEVELS:
+            continue
+        key = (lv, dr)
+        out["arm"][key] = rels
         est = {"size": size_est}
         # observations: every aiming-view ball, found in the other views near where the arm says
         obs = []
@@ -1112,26 +1165,38 @@ def aim_station_estimates(st, sizes, cam, draws):
                            if len(o) >= 2 else None)
             if pts[0] is not None and pts[1] is not None:
                 est[tag] = (pts[1][0] - pts[0][0], np.nan)
-        s_rot, s_t = np.radians(max(lv[0], 1e-4)), max(lv[1], 1e-3) * 1e-3
         for tag, kw in (("BA, directions", dict(size_sigma_rel=None)), ("BA, + size", {}),
                         ("BA, + size + plane", dict(plane_sigma=2e-4))):
             res = bundle.adjust(obs, rels, len(balls), s_rot, s_t, **kw)
             est[tag] = res.offset(it, ic)
             if tag == "BA, + size":
                 out.setdefault("moves", {})[key] = res.rels
-        if dr == 0 and lv in st["table"] and st["table"][lv] is not None:
-            est["table route"] = st["table"][lv]
-        out["est"][key] = est
-    out["arm"] = st["arm"]
-    return out
+        if lv in drw["table"] and drw["table"][lv] is not None:
+            est["table route"] = drw["table"][lv]
+        res_est[key] = est
+    return res_est
 
 
-def report_aim_station(cases, missed, total):
+def _wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95 % Wilson score interval of a share k / n."""
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
+
+
+def report_aim_station(cases, attempts):
+    """attempts: stations x draws. Shares are over every attempt: a missed draw (cue or target not
+    found) or a route that gave no estimate counts as outside every bound."""
     import cv2
 
-    print(f"\naiming station: {len(cases)}/{total} stations with cue and target in the aiming view ({missed} missed)")
-    print(f"{'arm error':>15s} {'route':22s} {'n':>4s} {'median':>7s} {'p90':>6s} {'<=0.1':>6s} {'<=0.14':>7s} "
-          f"{'|z| med':>8s} {'|z|<=2':>7s}   (error of the target across the cue axis [mm]; z = error / sigma)")
+    found = sum(1 for c in cases for (lv, _) in c["est"] if lv == ARM_LEVELS[0])
+    print(f"\naiming station: cue and target found in {found}/{attempts} station draws")
+    print(f"{'arm error':>15s} {'route':22s} {'n':>9s} {'median':>7s} {'p90':>6s} {'<=0.1':>6s} {'<=0.14':>7s} "
+          f"{'95 % interval':>14s} {'|z| med':>8s} {'|z|<=2':>7s}   (error of the target across the cue axis [mm]; "
+          f"z = error / sigma; shares over all {attempts} attempts)")
     routes = ("size", "tri3", "tri6", "BA, directions", "BA, + size", "BA, + size + plane", "table route")
     for lv in ARM_LEVELS:
         for rt in routes:
@@ -1146,9 +1211,13 @@ def report_aim_station(cases, missed, total):
             if not e or (rt == "size" and lv != ARM_LEVELS[0]):
                 continue
             a = np.abs(e)
+            n_att = attempts if rt != "table route" else len(cases)  # the table route runs on the first draw only
+            k14 = int(np.sum(a <= 0.1414))
+            lo, hi = _wilson(k14, n_att)
             zs = (f"{np.median(np.abs(z)):8.2f} {np.mean(np.abs(z) <= 2) * 100:6.0f}%" if z else f"{'-':>8s} {'-':>7s}")
-            print(f"{('-' if rt == 'size' else f'{lv[0]} deg {lv[1]} mm'):>15s} {rt:22s} {len(a):4d} {np.median(a):7.3f} "
-                  f"{np.percentile(a, 90):6.3f} {np.mean(a <= 0.1) * 100:5.0f}% {np.mean(a <= 0.1414) * 100:6.0f}% {zs}")
+            print(f"{('-' if rt == 'size' else f'{lv[0]} deg {lv[1]} mm'):>15s} {rt:22s} {len(a):4d}/{n_att:<4d} "
+                  f"{np.median(a):7.3f} {np.percentile(a, 90):6.3f} {np.sum(a <= 0.1) / n_att * 100:5.0f}% "
+                  f"{k14 / n_att * 100:6.0f}% {lo * 100:6.0f}-{hi * 100:3.0f} % {zs}")
     print("\nmove errors after the bundle adjustment (with size) vs the arm's, per extra view: rotation [deg] median, translation [mm] median")
     for lv in ARM_LEVELS[1:]:
         er_arm, er_ba, et_arm, et_ba = [], [], [], []
@@ -1178,36 +1247,58 @@ def main():
                    help="moving: renders with --subframes K to check the eval-side motion blur against")
     p.add_argument("--blur-frames", type=int, default=5, help="moving: fastest tiles per view in the blur check")
     p.add_argument("--station-arm", type=lambda s: [tuple(map(float, x.split(","))) for x in s.split(";")],
-                   default=[(0.0, 0.0), (0.03, 0.3)], help="aim_station: arm levels 'deg,mm;deg,mm' that also run the station pose")
+                   default=None, help="aim_station: arm levels 'deg,mm;deg,mm' that also run the station pose "
+                                      "(default 0,0;0.03,0.3)")
+    p.add_argument("--prior-deg", type=float, default=None,
+                   help="aim_station: arm accuracy the bundle adjustment assumes, rotation per move [deg] (default 0.03)")
+    p.add_argument("--prior-mm", type=float, default=None,
+                   help="aim_station: arm accuracy the bundle adjustment assumes, translation per move [mm] (default 0.3)")
     p.add_argument("--level", choices=list(START_LEVELS), default="B", help="localisation: start-pose error level")
     p.add_argument("--model-sigma", type=float, default=0.0, help="localisation: table-model error per border [m]")
     p.add_argument("--limit", type=int, default=0, help="localisation: first N stations / views only")
-    p.add_argument("--arm-deg", type=float, default=0.0, help="localisation: error of each arm move between views [deg]")
-    p.add_argument("--arm-mm", type=float, default=0.0, help="localisation: error of each arm move between views [mm]")
+    p.add_argument("--arm-deg", type=float, default=None, help="localisation: error of each arm move between views [deg]")
+    p.add_argument("--arm-mm", type=float, default=None, help="localisation: error of each arm move between views [mm]")
     p.add_argument("--survey", type=float, default=0.2e-3, help="planning: tag survey error per axis [m]")
-    p.add_argument("--df", type=float, default=2.0, help="planning: focal-length calibration error [px]")
-    p.add_argument("--dpp", type=float, default=1.0, help="planning: principal-point calibration error [px]")
+    p.add_argument("--df", type=float, default=None, help="planning, localisation: focal-length calibration error [px] (2)")
+    p.add_argument("--dpp", type=float, default=None,
+                   help="planning, localisation: principal-point calibration error [px] (1)")
     p.add_argument("--true-pose", action="store_true",
-                   help="planning: true camera poses and exact intrinsics (the detection-only error)")
+                   help="planning: true camera poses and exact intrinsics (the detection-only error); "
+                        "localisation: exact intrinsics")
     p.add_argument("--views", type=int, nargs="+", default=None,
                    help="planning: use only these view indices of each layout (e.g. the left eyes of a stereo rig: 0 2)")
     p.add_argument("--light", type=float, default=None,
                    help="planning: light S, green e- per pixel per ms on the cloth for an IMX537 at f/2.8; with "
                         "--exposure-ms gives a fixed exposure and gain instead of auto-exposure per frame")
-    p.add_argument("--exposure-ms", type=float, default=0.3, help="planning: exposure time with --light [ms]")
-    p.add_argument("--size-tol", type=float, default=0.06,
+    p.add_argument("--exposure-ms", type=float, default=None, help="planning: exposure time with --light [ms] (0.3)")
+    p.add_argument("--size-tol", type=float, default=None,
                    help="planning: size check, apparent-size vs plane range (0.06 for ~19 px radius; the ZED X's ~9.5 px "
                         "balls read 6-12 %% long, so 0.15)")
-    p.add_argument("--down", type=int, default=4,
+    p.add_argument("--down", type=int, default=None,
                    help="planning: downscale of the ball search (4 for ~38 px balls; 2 for the ZED X's ~19 px)")
     p.add_argument("--renders", type=Path, required=True)
     p.add_argument("--sensor", default=None, help="sensor for the noise and colour filter (default: as rendered)")
     p.add_argument("--f-number", type=float, default=None, help="default: as rendered")
     p.add_argument("--focus", type=float, default=None, help="focus distance [m] (default: hyperfocal)")
-    p.add_argument("--draws", type=int, default=3, help="noise draws per view")
+    p.add_argument("--draws", type=int, default=None,
+                   help="aiming: noise draws per view; aim_station: noise and arm-error draws per station (3)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--save", type=Path, default=None, help="save the per-ball rows (.npy)")
     args = p.parse_args()
+    # options that only some modes read: an error elsewhere (they would be silently ignored), else the default
+    used_by = {"draws": ("aiming", "aim_station"), "focus": ("aiming", "aim_station"),
+               "size_tol": ("planning", "moving"), "down": ("planning", "moving"), "light": ("planning", "moving"),
+               "exposure_ms": ("planning", "moving"), "views": ("planning", "moving"),
+               "df": ("planning", "localisation"), "dpp": ("planning", "localisation"),
+               "true_pose": ("planning", "localisation"), "arm_deg": ("localisation",), "arm_mm": ("localisation",),
+               "station_arm": ("aim_station",), "prior_deg": ("aim_station",), "prior_mm": ("aim_station",)}
+    defaults = {"draws": 3, "size_tol": 0.06, "down": 4, "exposure_ms": 0.3, "df": 2.0, "dpp": 1.0, "arm_deg": 0.0,
+                "arm_mm": 0.0, "station_arm": [(0.0, 0.0), (0.03, 0.3)], "prior_deg": 0.03, "prior_mm": 0.3}
+    for opt, modes in used_by.items():
+        if getattr(args, opt) not in (None, False) and args.mode not in modes:
+            p.error(f"--{opt.replace('_', '-')} has no effect in mode {args.mode} (used by {', '.join(modes)})")
+        if getattr(args, opt) is None and opt in defaults:
+            setattr(args, opt, defaults[opt])
     if args.mode == "check":
         run_check(np.load(args.renders / "check.npz"))
     elif args.mode == "aiming":

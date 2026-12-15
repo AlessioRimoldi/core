@@ -35,13 +35,25 @@ docker exec env bash -lc 'cd /ros2_ws/core && pixi run python src/snookerbot/sno
 then `render_sim.py aiming|aimed|planning --tile 512 --out DIR` (`--edges` keeps full-resolution cells along the table
 edges) and `eval_sim.py aiming|planning|localisation|aim_station --renders DIR` (`localisation`: `--level A|B` start error,
 `--model-sigma` table-model error [m], `--arm-deg`/`--arm-mm` arm error between a station's views).
+The raw images include the lens fall-off (the catalogue's full-aperture curve, a pessimistic bound). Results change a lot
+with `--seed` (planning, with the fall-off: 88–97 % of balls within 3.3 mm on the same renders), so compare means over
+several seeds.
+
+How the numbers are scored (since 2026-12-15): the planning map associates each method's detections across a layout's
+views by colour and distance, as the robot would (`fuse_measurements`), before comparing with the truth, and counts
+missed balls, wrongly labelled and phantom clusters; `localisation` estimates with a calibrated camera (`--df`, `--dpp`,
+as `planning`) and finds the balls with each method's own pose; `aim_station` draws new image noise for every draw and
+gives the bundle adjustment a fixed assumed arm accuracy (`--prior-deg`, `--prior-mm`). Every share is over all balls,
+views or station draws, with failures counted, and the aiming share comes with a 95 % interval. Options a mode does not
+read are rejected. Numbers from before 2026-12-15 were scored against the truth directly (best cases).
 
 `render_sim.py overhead --sensor imx537_colour --lens edmund_89410 --f-number 2.8 --layouts 10` renders the ground-truth
 rig instead (two cameras straight down, 1.80 m above the cloth); its files have the planning names, so
 `eval_sim.py planning --renders DIR` evaluates them (`--true-pose`: true camera poses, the detection-only error).
 
-- Every tool takes `--sensor` and `--lens` (catalogue names) and `--f-number`. A different sensor on
-  the same pixel grid (colour vs mono) needs no re-render; a different lens does.
+- `render_sim.py` takes `--sensor`, `--lens` and `--f-number`; `eval_sim.py` reads them from the renders (its
+  `--sensor` and `--f-number` override them; a different sensor on the same pixel grid, colour vs mono, needs no
+  re-render; a different lens does, and `eval_sim.py` refuses views whose saved K differs from its camera).
 - `render_sim.py` writes to `out/` (gitignored). Files the container writes are root-owned.
 - Rendering: 512 px tiles at 4 x 4 supersampling, about 16-30 s per 20 MP view on an RTX 4060 laptop
   (8 GB; 1024 px tiles run out of memory). A view is stored as a 4x downscaled frame plus

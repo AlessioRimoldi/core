@@ -108,7 +108,7 @@ def run(name, cam, a, trials, rng):
     print(
         f"{name:42s} {n_st:3d} {len(vlist):4d}  {np.nanmedian(worst):5.2f} {np.nanpercentile(worst, 90):5.2f} {np.nanmax(worst):5.2f}"
         f"  {np.mean(worst <= 1.0) * 100:4.0f}%  {unseen:3d}   " + "  ".join(f"{b:>11s}" for b in bands)
-    )
+    )  # the "<= 1 mm" share is of grid positions whose RMS error per axis is <= 1 mm, not of single balls
 
 
 def main():

@@ -269,6 +269,8 @@ def fit_centre(raw, cam: CameraModel, uv0, r_px, bands, down_dir=None, iters: in
     all bands enter one fit. On a Bayer sensor the bands sit at different offsets in the 2 x 2
     period, so their sampling errors partly cancel."""
     uv = np.asarray(uv0, float)
+    if cam.sensor.mono:
+        bands = bands[:1]  # every band is the same plane: more would count each edge point again
     a, alpha = cam.rays(uv[None])[0], np.arctan(float(r_px) / cam.f_px)
     window = max(0.4 * float(r_px), min_window(cam))  # first pass: the detection's centre and size are rough
     for _ in range(iters):
@@ -316,11 +318,16 @@ def calibrate_palette(raw, cam: CameraModel, Rwc, c, balls_xy, labels, spec, R: 
     med = np.median(cf, 0)
     pal = Palette(med, 1.4826 * np.median(np.abs(cf - med), 0) + 1e-3)
     acc: dict = {}
-    for (u0, v0), rr, lab in zip(uv, r, labels, strict=True):
-        y, x = np.mgrid[int(v0 - 1.5 * rr) : int(v0 + 1.5 * rr) + 1, int(u0 - 1.5 * rr) : int(u0 + 1.5 * rr) + 1]
+    centres = (np.c_[balls_xy, np.full(len(balls_xy), R)] - c) @ np.asarray(Rwc).T  # camera frame
+    for (u0, v0), rr, lab, X in zip(uv, r, labels, centres, strict=True):
+        # rings relative to the ball's own (off axis: elliptical) silhouette, not a circle
+        a, alpha = X / np.linalg.norm(X), np.arcsin(min(R / np.linalg.norm(X), 1.0))
+        reach = 1.5 * rr / max(a[2], 0.3) ** 2
+        y, x = np.mgrid[int(v0 - reach) : int(v0 + reach) + 1, int(u0 - reach) : int(u0 + reach) + 1]
         ok = (x >= 0) & (y >= 0) & (x < W) & (y < H)
         x, y = x[ok], y[ok]
-        d = np.hypot(x - u0, y - v0) / rr
+        rho = silhouette_radius(cam, a, alpha, np.array([u0, v0]), np.arctan2(y - v0, x - u0))
+        d = np.hypot(x - u0, y - v0) / rho
         px = rgb[y, x]
         body = px[d < 0.6]
         body = body[body.sum(1) <= np.percentile(body.sum(1), 90)]
@@ -333,6 +340,8 @@ def calibrate_palette(raw, cam: CameraModel, Rwc, c, balls_xy, labels, spec, R: 
         n = np.array([1.0, 1.0, 1.0]) if cam.sensor.mono else np.array([1.0, 2.0, 1.0])
         snr = np.abs(limb - cloth) / np.sqrt(limb + cloth + 1) * np.sqrt(n)
         use = [k for k in range(3) if snr[k] >= min_snr_ratio * snr.max()]
+        if cam.sensor.mono:
+            use = use[:1]  # the three "bands" of a mono sensor are one and the same
         pal.bands[lab] = [(BANDS[k], int(np.sign(limb[k] - cloth[k]) or 1)) for k in use]
     return pal
 
