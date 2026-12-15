@@ -13,6 +13,12 @@ fetch() {  # repo rev dest sparse_path check_file
 
 BASE="${MODELS_DIR:-thirdparty/robot_descriptions}"
 LIST="$(dirname "$0")/robot_descriptions.json"
+# The old layout was one checkout in $BASE itself, with a COLCON_IGNORE that would hide every repo
+# fetched below it. Stop rather than delete it here.
+if [ -e "$BASE/.git" ]; then
+    echo "$BASE holds the old single-repo checkout. Delete it (rm -rf $BASE) and run this script again." >&2
+    exit 1
+fi
 jq -r '.[] | [.name, .repo, .rev, .sparse, .check, .colcon_ignore] | @tsv' "$LIST" |
 while IFS=$'\t' read -r name repo rev sparse check ignore; do
     fetch "$repo" "$rev" "$BASE/$name" "$sparse" "$check"

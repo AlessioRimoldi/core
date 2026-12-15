@@ -38,7 +38,8 @@
 
         <!-- Adding linmot control box -->
         <xacro:linmot_control_box parent="base_plate">
-        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <origin xyz="${cfg['linmot_control_box']['on_base_plate'][0]} ${cfg['linmot_control_box']['on_base_plate'][1]} ${t}"
+        rpy="0 0 ${cfg['linmot_control_box']['on_base_plate'][2]}"/>
         </xacro:linmot_control_box>
 
         <!-- Adding UR3 control box -->
