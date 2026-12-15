@@ -20,7 +20,8 @@ Sources:
 - Table: snooker_physics TableSpec (playing area) and snooker_table_description collision.yaml (rails, body).
 - Cue end effector: the links of cue_end_effector.xacro in the same URDF (printed mount, LinMot stator, slider
   and the cue on it), as capsules. The slider and cue are swept from home to the stroke at impact.
-- Unmeasured (assembly.yaml): where the UR3 sits on the box (--clearance) and the mount's turn on the flange.
+- --clearance (UR base axis to the table's outer edge) defaults to how far the mount box's front stands ahead of
+  the UR axis (assembly.yaml: 0.08 m) plus 5 mm, as in the budget runs; unmeasured: the mount's turn on the flange.
   --reach (TCP to cue-ball centre; the default 0.35 m is `shot_distance` in the legacy deepgreen
   robo_communication_node.py) sets how far the LinMot has pushed the cue when it hits.
 
@@ -46,6 +47,20 @@ from snooker_physics.params import BallParams  # noqa: E402
 from snooker_physics.table import TableSpec, build_geometry  # noqa: E402
 
 TABLE_COLLISION = SRC / "snookerbot/snooker_table_description/config/collision.yaml"
+ASSEMBLY = SRC / "snookerbot/snookerbot_description/config/assembly.yaml"
+SAGITTA = 0.5e-3  # the most a sampled capsule may miss an edge passing between two samples [m]
+
+
+def default_clearance(gap: float = 0.005) -> float:
+    """UR base axis to the table's outer edge when the mount box's front stands `gap` from it (assembly.yaml)."""
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    Loader.add_constructor("!degrees", lambda loader, node: math.radians(float(loader.construct_scalar(node))))
+    a = yaml.load(ASSEMBLY.read_text(), Loader=Loader)
+    ur_x = a["support_plate"]["on_frame"][0] + a["ur_on_support_plate"][0]  # UR axis ahead of the box centre
+    return a["mount_box"]["size"][0] / 2 - ur_x + gap
 ROS_SHARE = Path("/opt/ros/jazzy/share")
 PACKAGES = {"snookerbot_description": SRC / "snookerbot/snookerbot_description"}  # read from the source tree
 UR = "ur_"
@@ -379,11 +394,14 @@ def link_capsules(urdf, link):
 class Body:
     """Capsules of one link as sample points along their axes (for point tests) and as segments."""
 
-    def __init__(self, caps, device, spacing=0.02):
+    def __init__(self, caps, device, spacing=0.02, margin=0.0):
         pts, rad = [], []
         for A, B, r in caps:
             A, B = np.asarray(A, float), np.asarray(B, float)
-            n = max(2, math.ceil(np.linalg.norm(B - A) / spacing) + 1)
+            # Spheres of r + margin at the samples: midway between two, an edge can pass within
+            # sqrt((r + m)^2 - (s/2)^2) of the axis; keep that shortfall below SAGITTA.
+            step = min(spacing, 2 * math.sqrt(2 * (r + margin) * SAGITTA))
+            n = max(2, math.ceil(np.linalg.norm(B - A) / step) + 1)
             pts.append(A + np.linspace(0, 1, n)[:, None] * (B - A))
             rad.append(np.full(n, r))
         self.pts = torch.tensor(np.vstack(pts), dtype=torch.float32, device=device)
@@ -406,9 +424,9 @@ class Scene:
         urdf = Urdf(urdf_path)
         self.arm = Arm(urdf, device)
         self.device, self.margin = device, margin
-        self.bodies = {name: Body(link_capsules(urdf, UR + name), device) for name in ARM_LINKS}
+        self.bodies = {name: Body(link_capsules(urdf, UR + name), device, margin=margin) for name in ARM_LINKS}
         caps, T_tcp, self.stroke = effector(urdf, reach)
-        self.bodies["effector"] = Body(caps, device)
+        self.bodies["effector"] = Body(caps, device, margin=margin)
         self.reach, self.flange_offset = reach, float(np.linalg.norm(T_tcp[:3, 3]))
         self.T_tcp_tool0 = torch.tensor(np.linalg.inv(T_tcp), dtype=torch.float32, device=device)
 
@@ -485,7 +503,10 @@ class Scene:
             q = (P[:, :, None, :] - self.box_c).abs() - self.box_h  # (M, n, nb, 3)
             sd = q.clamp_min(0).norm(dim=-1) + q.amax(-1).clamp_max(0)
             hit = (sd < body.rad[:, None] + m).any(-1).any(-1)
-            hit |= (P[..., 2] - body.rad < self.z_base + m).any(-1)
+            # Below the UR base plane is the robot's own body (MiR, frame), which stands outside the table;
+            # over the table the bed and rails are the boxes above.
+            outside = (P[..., 0].abs() > self.outer[0]) | (P[..., 1].abs() > self.outer[1])
+            hit |= ((P[..., 2] - body.rad < self.z_base + m) & outside).any(-1)
             bad = hit if bad is None else bad | hit
         for a, b in SELF_PAIRS:
             P = world[a][0]
@@ -496,9 +517,11 @@ class Scene:
             bad |= (dist < self.bodies[a].rad[:, None] + self.bodies[b].segr).any(-1).any(-1)
         return ~bad
 
-    def feasible(self, T, max_pairs=150_000, max_cfg=120_000):
+    def feasible(self, T, max_pairs=150_000, max_points=20_000_000):
         """Tool0 poses (P, 4, 4) in the table frame -> (P,) bool: some base and IK branch works."""
         arm = self.arm
+        # configurations per collision check, so that configurations x sample points stays below max_points
+        max_cfg = max(1, max_points // max(len(b.pts) for b in self.bodies.values()))
         out = torch.zeros(T.shape[0], dtype=torch.bool, device=self.device)
         p05 = T[:, :3, 3] - arm.d6 * T[:, :3, 2]
         shoulder = torch.cat([self.bases, torch.full_like(self.bases[:, :1], self.z_base + arm.d1)], -1)
@@ -589,9 +612,13 @@ def self_test(arm):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--urdf", help="expanded snookerbot.urdf.xacro")
-    ap.add_argument("--out", help="npz with the results")
+    ap.add_argument("--out", help="npz with the results (required unless --plot or --coverage)")
     ap.add_argument(
-        "--clearance", type=float, nargs="+", default=[0.10], help="UR base axis to the table's outer edge [m]"
+        "--clearance",
+        type=float,
+        nargs="+",
+        default=None,
+        help="UR base axis to the table's outer edge [m] (default: the mount box's front + 5 mm, from assembly.yaml)",
     )
     ap.add_argument(
         "--reach",
@@ -641,6 +668,11 @@ def main():
     if args.plot:
         plot(args.plot, args.png, args.sweep, args.mount, args.max_elev)
         return
+    if not args.out:
+        ap.error("--out is required to compute a map (the sweep takes long; its results would be lost)")
+    if args.clearance is None:
+        args.clearance = [round(default_clearance(), 4)]
+        print(f"clearance {args.clearance[0]:.3f} m (mount box front from assembly.yaml + 5 mm)")
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     xs, ys = ball_grid(args.grid)
@@ -837,7 +869,8 @@ def plot(npz, png, sweep_npz=None, mount_npz=None, max_elev=30.0):
         labelcolor=ink2,
     )
     cb = fig.colorbar(pm, cax=fig.add_subplot(gs[0, 2]))
-    cb.set_label("share of the 360° of shot directions (cue elevation 10–30°)", color=ink2, fontsize=9)
+    elev = d["elevs"] if "elevs" in d.files else np.array([10.0])
+    cb.set_label(f"share of the 360° of shot directions (cue elevation {elev.min():g}–{max_elev:g}°)", color=ink2, fontsize=9)
     cb.ax.yaxis.set_major_formatter(PercentFormatter(1.0))
     cb.ax.tick_params(labelsize=8, colors=ink2)
     cb.outline.set_visible(False)

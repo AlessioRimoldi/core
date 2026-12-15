@@ -3,15 +3,19 @@ set -euo pipefail
 
 fetch() {  # repo rev dest sparse_path check_file
     local repo=$1 rev=$2 dest=$3 sparse=$4 check=$5
-    if [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$rev" ]; then return 0; fi
+    # Up to date only if this commit was fetched with this sparse path (a changed path alone refetches).
+    if [ "$(cat "$dest/.fetched" 2>/dev/null)" = "$rev $sparse" ] &&
+        [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$rev" ]; then return 0; fi
     rm -rf "$dest" && git init -q "$dest"
     git -C "$dest" remote add origin "$repo"
     git -C "$dest" sparse-checkout set "$sparse"
     git -C "$dest" fetch -q --depth 1 origin "$rev" && git -C "$dest" checkout -q FETCH_HEAD
     test -f "$dest/$check"
+    echo "$rev $sparse" >"$dest/.fetched"
 }
 
-BASE="${MODELS_DIR:-thirdparty/robot_descriptions}"
+# The repo's thirdparty/ (gitignored), wherever the script is run from.
+BASE="${MODELS_DIR:-$(cd "$(dirname "$0")/.." && pwd)/thirdparty/robot_descriptions}"
 LIST="$(dirname "$0")/robot_descriptions.json"
 # The old layout was one checkout in $BASE itself, with a COLCON_IGNORE that would hide every repo
 # fetched below it. Stop rather than delete it here.
