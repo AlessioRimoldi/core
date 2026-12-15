@@ -135,26 +135,42 @@ hardware_interface::CallbackReturn Parol6HardwareInterface::on_init(
         RCLCPP_INFO(logger_, "Loaded %zu joint gains (%s)", gains_kp_.size(), section.c_str());
     }
 
-    // Extract per-joint command limits from URDF (via ros2_control command_interfaces)
-    for (const auto& joint : info_.joints) {
+    // Command limits: each joint's URDF <limit> (ros2_control parses them into info_.limits), narrowed by
+    // any <command_interface> min/max. A joint without position limits (continuous) gets
+    // +-continuous_limit_rad, so no command is ever unbounded.
+    if (info_.hardware_parameters.count("continuous_limit_rad")) {
+        continuous_limit_rad_ = std::stod(info_.hardware_parameters.at("continuous_limit_rad"));
+    }
+    limits_.resize(num_joints);
+    for (size_t i = 0; i < info_.joints.size(); ++i) {
+        const auto& joint = info_.joints[i];
+        const auto urdf = info_.limits.find(joint.name);
+        if (urdf == info_.limits.end()) {
+            if (!is_sim_) {
+                RCLCPP_ERROR(logger_, "No URDF limits for joint %s: refusing to drive the real arm without them",
+                             joint.name.c_str());
+                return hardware_interface::CallbackReturn::ERROR;
+            }
+            limits_[i] = make_joint_limit(false, 0.0, 0.0, false, 0.0, continuous_limit_rad_);
+        } else {
+            const auto& l = urdf->second;
+            limits_[i] = make_joint_limit(l.has_position_limits, l.min_position, l.max_position, l.has_velocity_limits,
+                                          l.max_velocity, continuous_limit_rad_);
+        }
         for (const auto& ci : joint.command_interfaces) {
-            if (ci.name == "position" && !ci.min.empty() && !ci.max.empty()) {
-                joint_pos_min_[joint.name] = std::stod(ci.min);
-                joint_pos_max_[joint.name] = std::stod(ci.max);
-            } else if (ci.name == "velocity" && !ci.min.empty() && !ci.max.empty()) {
-                joint_vel_min_[joint.name] = std::stod(ci.min);
-                joint_vel_max_[joint.name] = std::stod(ci.max);
-            } else if (ci.name == "effort" && !ci.min.empty() && !ci.max.empty()) {
+            if (ci.min.empty() || ci.max.empty()) continue;
+            if (ci.name == "position") {
+                tighten_position(limits_[i], std::stod(ci.min), std::stod(ci.max));
+            } else if (ci.name == "velocity") {
+                tighten_velocity(limits_[i], std::stod(ci.min), std::stod(ci.max));
+            } else if (ci.name == "effort") {
                 joint_eff_min_[joint.name] = std::stod(ci.min);
                 joint_eff_max_[joint.name] = std::stod(ci.max);
             }
         }
-        if (joint_pos_min_.count(joint.name)) {
-            RCLCPP_DEBUG(logger_, "Joint %s limits: pos=[%.3f, %.3f]", joint.name.c_str(), joint_pos_min_[joint.name],
-                         joint_pos_max_[joint.name]);
-        }
+        RCLCPP_INFO(logger_, "Joint %s: position [%.3f, %.3f] rad, |velocity| <= %.3f rad/s", joint.name.c_str(),
+                    limits_[i].min_q, limits_[i].max_q, limits_[i].max_dq);
     }
-    RCLCPP_INFO(logger_, "Loaded URDF command limits for %zu joints", joint_pos_min_.size());
 
     // Initialize backend
     auto result = backend_->init(info_, node_);
@@ -202,6 +218,8 @@ hardware_interface::CallbackReturn Parol6HardwareInterface::on_deactivate(const 
 }
 
 hardware_interface::CallbackReturn Parol6HardwareInterface::on_error(const rclcpp_lifecycle::State&) {
+    // Disable the drives (real arm: DISABLE over serial) before the process goes away.
+    if (backend_) backend_->deactivate();
     std::exit(-1);
 }
 
@@ -210,6 +228,11 @@ hardware_interface::CallbackReturn Parol6HardwareInterface::on_error(const rclcp
 // ---------------------------------------------------------------------------
 
 hardware_interface::return_type Parol6HardwareInterface::read(const rclcpp::Time&, const rclcpp::Duration&) {
+    if (!backend_->ok()) {
+        RCLCPP_FATAL(logger_, "Backend fault: %s", backend_->fault().c_str());
+        return hardware_interface::return_type::ERROR;
+    }
+
     std::vector<common::MotorState> states;
     if (!backend_->read(states)) {
         RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "Waiting for first state from robot...");
@@ -239,13 +262,8 @@ void Parol6HardwareInterface::populate_motor_command(common::MotorCommand& cmd, 
     cmd.dq = hw_commands_velocities_[i];
     cmd.tau = hw_commands_efforts_[i];
 
-    // Clamp position/velocity/effort to URDF limits
-    if (joint_pos_min_.count(joint_name)) {
-        cmd.q = std::clamp(cmd.q, joint_pos_min_.at(joint_name), joint_pos_max_.at(joint_name));
-    }
-    if (joint_vel_min_.count(joint_name)) {
-        cmd.dq = std::clamp(cmd.dq, joint_vel_min_.at(joint_name), joint_vel_max_.at(joint_name));
-    }
+    // Clamp position and velocity to the joint's limits (URDF), effort to its optional interface range
+    clamp_command(cmd.q, cmd.dq, limits_[i]);
     if (joint_eff_min_.count(joint_name)) {
         cmd.tau = std::clamp(cmd.tau, joint_eff_min_.at(joint_name), joint_eff_max_.at(joint_name));
     }
@@ -270,15 +288,24 @@ void Parol6HardwareInterface::populate_motor_command(common::MotorCommand& cmd, 
 // ---------------------------------------------------------------------------
 
 hardware_interface::return_type Parol6HardwareInterface::write(const rclcpp::Time&, const rclcpp::Duration& period) {
+    if (!backend_->ok()) {
+        RCLCPP_FATAL(logger_, "Backend fault: %s", backend_->fault().c_str());
+        return hardware_interface::return_type::ERROR;
+    }
     if (!state_received_) return hardware_interface::return_type::OK;
 
-    // NaN safety check
+    // NaN / inf safety check
     for (size_t i = 0; i < joint_names_.size(); i++) {
-        if (std::isnan(hw_commands_positions_[i]) || std::isnan(hw_commands_velocities_[i]) ||
-            std::isnan(hw_commands_efforts_[i]) || std::isnan(hw_commands_p_gains_[i]) ||
-            std::isnan(hw_commands_d_gains_[i])) {
-            RCLCPP_FATAL(logger_, "NaN detected in command for joint %s — shutting down!", joint_names_[i].c_str());
+        if (!all_finite({hw_commands_positions_[i], hw_commands_velocities_[i], hw_commands_efforts_[i],
+                         hw_commands_p_gains_[i], hw_commands_d_gains_[i]})) {
+            RCLCPP_FATAL(logger_, "Non-finite command for joint %s — shutting down!", joint_names_[i].c_str());
             return hardware_interface::return_type::ERROR;
+        }
+        // The real backend sends only position and velocity targets; the firmware runs its own control.
+        if (!is_sim_ &&
+            (hw_commands_efforts_[i] != 0.0 || hw_commands_p_gains_[i] != -1.0 || hw_commands_d_gains_[i] != -1.0)) {
+            RCLCPP_WARN_ONCE(logger_, "Effort and gain commands are ignored on the real arm (joint %s)",
+                             joint_names_[i].c_str());
         }
     }
 

@@ -26,25 +26,19 @@ find_package(mujoco_vendor REQUIRED)
 find_package(absl REQUIRED)
 
 # ── Shared library ────────────────────────────────────────────────────────────
-add_library(
-  ${PROJECT_NAME} SHARED
-  src/parol6_hardware_interface.cpp src/parol6_backend.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../common/backend/mujoco_backend.cpp)
+add_library(${PROJECT_NAME} SHARED src/parol6_hardware_interface.cpp src/parol6_backend.cpp
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../../common/backend/mujoco_backend.cpp)
 
-target_include_directories(
-  ${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-                         $<INSTALL_INTERFACE:include>)
+target_include_directories(${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                                                  $<INSTALL_INTERFACE:include>)
 
 # common/backend headers live under src/
-target_include_directories(${PROJECT_NAME}
-                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 
 # MuJoCo headers (mark as SYSTEM to suppress warnings)
-target_include_directories(${PROJECT_NAME} SYSTEM
-                           PUBLIC ${mujoco_vendor_INCLUDE_DIRS})
+target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC ${mujoco_vendor_INCLUDE_DIRS})
 
-target_link_libraries(${PROJECT_NAME} yaml-cpp mujoco::mujoco
-                      absl::synchronization)
+target_link_libraries(${PROJECT_NAME} yaml-cpp mujoco::mujoco absl::synchronization)
 
 ament_target_dependencies(
   ${PROJECT_NAME}
@@ -57,8 +51,7 @@ ament_target_dependencies(
   geometry_msgs)
 
 # ── pluginlib export ──────────────────────────────────────────────────────────
-pluginlib_export_plugin_description_file(hardware_interface
-                                         parol6_hardware_interface_plugin.xml)
+pluginlib_export_plugin_description_file(hardware_interface parol6_hardware_interface_plugin.xml)
 
 # ── Install ───────────────────────────────────────────────────────────────────
 install(
@@ -75,6 +68,14 @@ if(BUILD_TESTING)
   set(ament_cmake_copyright_FOUND TRUE)
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
+
+  find_package(ament_cmake_gtest REQUIRED)
+  # Protocol and limits: header-only, no serial port or robot needed.
+  ament_add_gtest(test_protocol test/test_protocol.cpp)
+  target_include_directories(test_protocol PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  ament_add_gtest(test_command_limits test/test_command_limits.cpp)
+  target_include_directories(test_command_limits PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  ament_target_dependencies(test_command_limits hardware_interface)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

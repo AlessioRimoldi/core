@@ -97,15 +97,24 @@ ros2 launch [robot-name]_launch parol6.launch.py
 # Simulation with scene objects (table, cubes, etc.)
 ros2 launch [robot-name]_launch parol6.launch.py scene_file:=scene.yaml
 
-# Real hardware
+# Real hardware (the arm must already be homed, or activation fails)
 ros2 launch [robot-name]_launch [robot-name].launch.py hardware_interface_type:=real
 
+# Real hardware, homing every joint first (PAROL6: drives all joints to their limit switches)
+ros2 launch [robot-name]_launch [robot-name].launch.py hardware_interface_type:=real home_on_activate:=true
+
 # Real hardware on a specific serial port (if allowed, e.g. parol6)
-ros2 launch  [robot-name].launch.py hardware_interface_type:=real serial_port:=/dev/ttyUSB0
+ros2 launch [robot-name]_launch [robot-name].launch.py hardware_interface_type:=real serial_port:=/dev/ttyUSB0
 
 # Disable RViz auto-launch
 ros2 launch [robot-name]_launch [robot-name].launch.py rviz:=false
 ```
+
+Real hardware inside the container needs the serial device passed through: `docker/docker-compose.yaml`
+passes none by default (add e.g. `devices: ["/dev/ttyACM0:/dev/ttyACM0"]` to the `env` service). On the
+PAROL6, joint commands are clamped to the URDF limits, a lost serial link, the E-stop or a drive error
+disables the arm and stops the controllers, and effort/gain commands are ignored (the firmware runs its own
+position control).
 
 The launch file starts:
 
@@ -209,7 +218,7 @@ src/
 │   └── rl/                      # Robot-agnostic RL training pipeline (Brax + MJX)
 │       └── core_rl/             # Python package: train, export, tasks, algorithms
 └── parol6/
-    ├── parol6_description/      # URDF/xacro, robot-specific config (PD gains)
+    ├── parol6_description/      # robot-specific config (PD gains, rl_config); URDF fetched to thirdparty/
     ├── parol6_hardware_interface/  # ros2_control SystemInterface plugin
     └── parol6_launch/           # Launch files, controller config, scene objects
         ├── config/scene.yaml    # Example scene definition
