@@ -1,6 +1,6 @@
 """Coarse reality check against real shots logged on the old system (2019-2022).
 
-    pixi run python src/snookerbot/snooker_physics/tools/compare_legacy_log.py
+    pixi run python src/snookerbot/snooker_physics/tools/compare_legacy_log.py [--k-nap 0.1 0.15 0.2]
 
 The log (src/snookerbot/legacy/data/shot_log_2019.csv, from deepgreen branch ``nicolas``) holds,
 per shot: cue speed, vertical tip offset, the cue ball's and the target ball's start position,
@@ -32,10 +32,16 @@ deflects the cue ball by several to tens of degrees). The thesis reports 0.24 m 
 the old model on 25 selected shots and 0.1-0.3 m scatter between identical shots.
 Do not use this log to judge or tune the physics.
 
+Nap (2026-11-17): at the prior k_nap = 0.15 the nap moves the simulated rest positions by a median
+of 0.10 m (p90 0.29 m), but the error against the log stays at 1.10-1.15 m in both nap directions
+(the log frame does not say which end is baulk), so the log can neither confirm nor calibrate the
+nap. That needs new tracked shots (slow shots across and along the table).
+
 For reference the old analytic model (``analytic_norail_fwd`` in deepgreen
 ``catkin_ws/src/ui/src/simulator.py``, which ignores cushions) is evaluated on the same shots.
 """
 
+import argparse
 import csv
 import sys
 from pathlib import Path
@@ -123,6 +129,9 @@ def summarise(label, error):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--k-nap", type=float, nargs="+", default=[0.1, P.k_nap, 0.2], help="nap strengths to compare")
+    args = parser.parse_args()
     wp.config.log_level = wp.LOG_WARNING
     log = load_log()
     travelled = np.linalg.norm(log["cue_end"] - log["cue_start"], axis=1)
@@ -144,13 +153,16 @@ def main():
     on_table = np.zeros(T.NUM_BALLS, dtype=bool)
     on_table[[T.CUE_BALL, 1]] = True
 
-    print("\nDistance between the simulated and the logged rest position of the cue ball:")
-    models = {"closed-form": T.BB_CLOSED_FORM, "cloth term": T.BB_CLOTH_TERM, "Mathavan": T.BB_MATHAVAN}
-    for name, bb_model in models.items():
-        sim = BallSim(n, bb_model=bb_model, device="cpu")
+    def play(params, bb_model=T.BB_CLOSED_FORM):
+        sim = BallSim(n, params=params, bb_model=bb_model, device="cpu")
         sim.reset(pos, on_table)
         sim.strike(speed=log["cue_speed"], azimuth=azimuth, height=height)
-        result = sim.rollout()
+        return sim, sim.rollout()
+
+    print("\nDistance between the simulated and the logged rest position of the cue ball (no nap):")
+    models = {"closed-form": T.BB_CLOSED_FORM, "cloth term": T.BB_CLOTH_TERM, "Mathavan": T.BB_MATHAVAN}
+    for name, bb_model in models.items():
+        sim, result = play(BallParams(k_nap=0.0), bb_model)
         error = np.linalg.norm(result.pos[:, T.CUE_BALL] - log["cue_end"], axis=1)
         summarise(f"snooker_physics, ball-ball {name}", error)
         if bb_model == T.BB_CLOSED_FORM:
@@ -183,6 +195,21 @@ def main():
     print(f"\nShots where the simulated cue ball touches no cushion ({no_cushion.sum()}):")
     summarise("snooker_physics, closed-form", new_error[no_cushion])
     summarise("old analytic model", legacy_error[no_cushion])
+
+    # The nap. The log frame's x runs along the length, but whether it starts at the baulk end or
+    # the top end cannot be told from the pockets (they are symmetric), so both nap directions run.
+    print("\nWith the nap (closed-form ball-ball). 'moved' = how far the nap moves the simulated rest")
+    print("position compared with no nap; 'error' = distance to the logged rest position.")
+    base = play(BallParams(k_nap=0.0))[1].pos[:, T.CUE_BALL]
+    for k_nap in args.k_nap:
+        for sign, label in ((1.0, "nap +y"), (-1.0, "nap -y")):
+            _, result = play(BallParams(k_nap=k_nap, nap_y=sign))
+            end = result.pos[:, T.CUE_BALL]
+            moved = np.linalg.norm(end - base, axis=1)
+            error = np.linalg.norm(end - log["cue_end"], axis=1)
+            print(f"k_nap {k_nap:.2f} {label}: moved median {np.median(moved):.3f} m, p90 {np.percentile(moved, 90):.3f} m")
+            summarise("  error, all shots", error)
+            summarise("  error, no-cushion shots", error[no_cushion])
 
 
 if __name__ == "__main__":

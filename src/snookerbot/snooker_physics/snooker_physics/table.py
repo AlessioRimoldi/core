@@ -7,9 +7,12 @@ Every pocket has two jaws. A jaw is where a rail's nose line turns into the pock
 arc tangent to the rail, followed by a straight facing. The geometry here is the cushion NOSE;
 the kernels keep the ball centre ``R * cos(theta)`` away from it.
 
-The playing area and markings are official (WPBSA Rulebook 2024-25, Section 1). The pocket
-numbers are NOT official (WPBSA templates are unpublished): they are pooltool's generic snooker
-table and must be replaced by measurements of the real table.
+The playing area is the official one, 3.569 x 1.778 m: the real table measures 3.568 x 1.786 m
+with a tape (2026-11-23). The pockets are those of the real table as modelled in the legacy 3D model
+(``legacy/table/models/snooker_table/snooker_table.dae``, made by a student from the real table),
+fitted with ``tools/fit_table_mesh.py``. The model's own playing area is too small (3.508 x 1.763 m,
+which the legacy engine also used). The markings are official (WPBSA Rulebook 2024-25, Section 1). POOLTOOL_SNOOKER_GENERIC is
+pooltool's generic snooker table (the WPBSA pocket templates are unpublished).
 """
 
 from dataclasses import dataclass
@@ -24,20 +27,25 @@ BALL_NAMES = ["cue"] + [f"red{i}" for i in range(1, 16)] + ["yellow", "green", "
 
 @dataclass
 class TableSpec:
-    length: float = 3.569  # between cushion faces along y [official]
-    width: float = 1.778  # between cushion faces along x [official]
-    # Pockets [nominal: pooltool SNOOKER_GENERIC; estimate on the real table]
-    corner_mouth: float = 0.08014  # distance between the two jaw corner points if the jaws were sharp
-    corner_jaw_radius: float = 0.0889
+    # [official, measured 3.568 x 1.786 m]
+    length: float = 3.569  # between cushion noses along y
+    width: float = 1.778  # between cushion noses along x
+    # [legacy 3D model of the real table, see the module docstring; check with a pocket photo]
+    # Pockets. A jaw point is where the rail and the facing would meet if the jaw were sharp; the
+    # capture circle is the edge of the cut-out in the bed (the ball drops when its centre passes it).
+    corner_setback_end: float = 0.0602  # corner of the playing area to the jaw point on the baulk/top cushion
+    corner_setback_side: float = 0.0644  # ... to the jaw point on the side cushion
+    corner_jaw_radius: float = 0.0911
     corner_turn_deg: float = 45.0  # angle the nose turns through at a corner jaw
-    corner_capture_depth: float = 0.06735  # capture-circle centre, measured outwards from the corner point
-    corner_capture_radius: float = 0.0889
-    middle_mouth: float = 0.08457
-    middle_jaw_radius: float = 0.0669
-    middle_turn_deg: float = 90.0
-    middle_capture_depth: float = 0.05159  # capture-circle centre, measured outwards from the nose line
-    middle_capture_radius: float = 0.05319
-    cushion_width: float = 0.04763  # nose line to cushion backing; sets the length of the jaw facings
+    corner_capture_x: float = 0.0528  # capture-circle centre beyond the corner of the playing area, across
+    corner_capture_y: float = 0.0469  # ... and along the table
+    corner_capture_radius: float = 0.0779
+    middle_mouth: float = 0.1163  # distance between the two jaw points
+    middle_jaw_radius: float = 0.0546
+    middle_turn_deg: float = 78.6
+    middle_capture_depth: float = 0.0736  # capture-circle centre, measured outwards from the nose line
+    middle_capture_radius: float = 0.0536
+    cushion_width: float = 0.0654  # nose line to cushion backing; sets the length of the jaw facings
     # Markings [official]
     baulk_distance: float = 0.737  # baulk line from the face of the baulk cushion
     d_radius: float = 0.292
@@ -53,6 +61,26 @@ class TableSpec:
             "pink": np.array([0.0, self.length / 4]),
             "black": np.array([0.0, self.length / 2 - self.black_distance]),
         }
+
+
+# pooltool's SNOOKER_GENERIC table: official playing area, generic pockets.
+POOLTOOL_SNOOKER_GENERIC = TableSpec(
+    length=3.569,
+    width=1.778,
+    corner_setback_end=0.08014 / np.sqrt(2.0),
+    corner_setback_side=0.08014 / np.sqrt(2.0),
+    corner_jaw_radius=0.0889,
+    corner_turn_deg=45.0,
+    corner_capture_x=0.06735 / np.sqrt(2.0),
+    corner_capture_y=0.06735 / np.sqrt(2.0),
+    corner_capture_radius=0.0889,
+    middle_mouth=0.08457,
+    middle_jaw_radius=0.0669,
+    middle_turn_deg=90.0,
+    middle_capture_depth=0.05159,
+    middle_capture_radius=0.05319,
+    cushion_width=0.04763,
+)
 
 
 @dataclass
@@ -109,7 +137,7 @@ def _jaw(q, s, n, turn, radius, cushion_width):
 def build_geometry(spec: TableSpec | None = None) -> TableGeometry:
     spec = spec or TableSpec()
     hw, hl = spec.width / 2, spec.length / 2
-    qc = spec.corner_mouth / np.sqrt(2.0)  # distance of a corner jaw point from the corner
+    qe, qs = spec.corner_setback_end, spec.corner_setback_side
     hm = spec.middle_mouth / 2
     corner = (np.deg2rad(spec.corner_turn_deg), spec.corner_jaw_radius)
     middle = (np.deg2rad(spec.middle_turn_deg), spec.middle_jaw_radius)
@@ -119,12 +147,12 @@ def build_geometry(spec: TableSpec | None = None) -> TableGeometry:
     rails = []
     for sy in (-1.0, 1.0):  # baulk and top cushions
         rails.append(
-            ((np.array([-(hw - qc), sy * hl]), -ex, corner), (np.array([hw - qc, sy * hl]), ex, corner), sy * ey)
+            ((np.array([-(hw - qe), sy * hl]), -ex, corner), (np.array([hw - qe, sy * hl]), ex, corner), sy * ey)
         )
     for sx in (-1.0, 1.0):  # side cushions, each split by a middle pocket
         x = sx * hw
-        rails.append(((np.array([x, -(hl - qc)]), -ey, corner), (np.array([x, -hm]), ey, middle), sx * ex))
-        rails.append(((np.array([x, hm]), -ey, middle), (np.array([x, hl - qc]), ey, corner), sx * ex))
+        rails.append(((np.array([x, -(hl - qs)]), -ey, corner), (np.array([x, -hm]), ey, middle), sx * ex))
+        rails.append(((np.array([x, hm]), -ey, middle), (np.array([x, hl - qs]), ey, corner), sx * ex))
 
     lines, arcs = [], []
     for jaw_a, jaw_b, n in rails:
@@ -140,9 +168,7 @@ def build_geometry(spec: TableSpec | None = None) -> TableGeometry:
     pocket_c, pocket_r = [], []
     for sy in (-1.0, 1.0):
         for sx in (-1.0, 1.0):
-            pocket_c.append(
-                np.array([sx * hw, sy * hl]) + spec.corner_capture_depth * np.array([sx, sy]) / np.sqrt(2.0)
-            )
+            pocket_c.append(np.array([sx * (hw + spec.corner_capture_x), sy * (hl + spec.corner_capture_y)]))
             pocket_r.append(spec.corner_capture_radius)
     for sx in (-1.0, 1.0):
         pocket_c.append(np.array([sx * (hw + spec.middle_capture_depth), 0.0]))

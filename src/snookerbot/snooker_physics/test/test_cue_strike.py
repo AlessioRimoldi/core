@@ -30,7 +30,7 @@ def test_centre_hit_speed_follows_restitution_and_mass_ratio(device):
 
 def test_offset_hits_without_end_mass_match_alciatore_tp_a30(device):
     """v = (1+e) V / (1 + m/M + 2.5 (x/R)^2) and w = 2.5 v x / R^2 for a tip offset x."""
-    p = BallParams(m_end=0.0)
+    p = BallParams(m_end=0.0, r_tip=0.0)  # TP A-30 has no tip edge
     x = np.array([0.1, 0.25, 0.4, 0.5])
     speed = 2.0
     for kind in ("height", "side"):
@@ -50,14 +50,14 @@ def test_offset_hits_without_end_mass_match_alciatore_tp_a30(device):
 def test_squirt_matches_alciatore_tp_a31(device):
     """Side offset b deflects the ball by atan(2.5 b' sqrt(1-b'^2) / (1 + m/m_end + 2.5 (1-b'^2))), b' = b/R."""
     for ratio in (20.0, 30.0, 50.0):
-        p = BallParams(m_end=P.m / ratio)
+        p = BallParams(m_end=P.m / ratio, r_tip=0.0)  # TP A-31 has no tip edge
         b = np.array([0.25, 0.375, 0.5])
         sim = struck(device, params=p, speed=2.0, azimuth=0.0, side=b)
         v = sim.vel.numpy()[:, T.CUE_BALL]
         squirt = np.rad2deg(np.arctan2(-v[:, 1], v[:, 0]))  # hit on the left -> ball goes right
         expected = np.rad2deg(np.arctan(2.5 * b * np.sqrt(1 - b**2) / (1 + ratio + 2.5 * (1 - b**2))))
         np.testing.assert_allclose(squirt, expected, atol=2e-3)
-    sim = struck(device, params=BallParams(m_end=P.m / 30.0), speed=2.0, azimuth=0.0, side=0.5)
+    sim = struck(device, params=BallParams(m_end=P.m / 30.0, r_tip=0.0), speed=2.0, azimuth=0.0, side=0.5)
     v = sim.vel.numpy()[0, T.CUE_BALL]
     assert abs(np.rad2deg(np.arctan2(-v[1], v[0])) - 1.886) < 0.002
 
@@ -84,6 +84,19 @@ def test_miscue_leaves_the_ball_alone(device):
     # the friction limit alone also triggers it
     sim = struck(device, params=BallParams(mu_tip=0.2), speed=2.0, azimuth=0.0, side=0.4)
     assert sim.status.numpy()[0] & T.ST_MISCUE
+
+
+def test_tip_edge_hit_is_a_miscue(device):
+    """The dome meets the ball with its edge beyond a contact offset of d_tip/2 * R / r_tip."""
+    nickel, dime = 0.0106045, 0.0089535
+    edge = 0.5 * P.d_tip / nickel  # 0.47 of the ball radius for our 10 mm tip
+    assert 0.46 < edge < 0.48
+    sim = struck(device, params=BallParams(r_tip=nickel), speed=2.0, azimuth=0.0, side=[0.46, 0.48])
+    assert list(sim.status.numpy() & T.ST_MISCUE != 0) == [False, True]
+    # a dime dome reaches its edge only beyond the 0.5 R miscue limit, a point tip never
+    for r_tip in (dime, 0.0):
+        sim = struck(device, params=BallParams(r_tip=r_tip), speed=2.0, azimuth=0.0, side=[0.5, 0.51])
+        assert list(sim.status.numpy() & T.ST_MISCUE != 0) == [False, True]
 
 
 def test_mask_selects_environments(device):

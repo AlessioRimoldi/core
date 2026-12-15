@@ -103,19 +103,24 @@ def test_centre_strike_gives_the_expected_ball_speed_and_recoil(device):
     assert sim.first_contact.numpy()[0] == 1
 
 
-def test_offset_rig_gives_side_spin_and_draw(device):
-    setup = make(device, side=0.3, height=-0.2)
+@pytest.mark.parametrize("r_tip", [0.0, P.r_tip])
+def test_offset_rig_gives_side_spin_and_draw(device, r_tip):
+    """A cue axis offset (0.3, -0.2) R strikes the ball at that offset times R / (R + r_tip) (Alciatore TP B-1)."""
+    params = BallParams(r_tip=r_tip)
+    setup = make(device, side=0.3, height=-0.2, params=params)
     sim = setup[0]
     history = run(*setup, steps=250)
     assert sum(h[0] for h in history) == 1
     contact = sim.contact.numpy()[0]
-    np.testing.assert_allclose(contact[1:] / P.R, [0.3, -0.2], atol=2e-3)
+    offset = np.array([0.3, -0.2]) * P.R / (P.R + r_tip)
+    np.testing.assert_allclose(contact[1:] / P.R, offset, atol=2e-3)
+    np.testing.assert_allclose(np.linalg.norm(contact), P.R, rtol=1e-9)
     k = [i for i, h in enumerate(history) if h[0]][0]
-    sim_ref = BallSim(1, device=device)
+    sim_ref = BallSim(1, params=params, device=device)
     sim_ref.reset(sim.pos.numpy() * 0, np.eye(1, T.NUM_BALLS, dtype=bool)[0])
-    sim_ref.strike(speed=float(history[k][1][0]), azimuth=0.0, side=0.3, height=-0.2)
+    sim_ref.strike(speed=float(history[k][1][0]), azimuth=0.0, side=offset[0], height=offset[1])
     # same result as striking the ball simulator directly with that speed and offset
-    hit_state = BallSim(1, device=device)
+    hit_state = BallSim(1, params=params, device=device)
     hit_state.reset(sim.pos.numpy() * 0, np.eye(1, T.NUM_BALLS, dtype=bool)[0])
     hit_state.strike_with_cue(tip_vel=sim.tip_vel.numpy(), cue_axis=sim.cue_axis.numpy(), contact=sim.contact.numpy())
     np.testing.assert_allclose(hit_state.vel.numpy()[0, 0], sim_ref.vel.numpy()[0, 0], rtol=5e-3, atol=1e-4)

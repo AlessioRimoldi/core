@@ -15,9 +15,10 @@ In Isaac Lab, ``substep`` runs from a force callback before every solver substep
 ``write_ball_poses`` once per environment step (see snooker_physics/isaac). Every call is made of
 kernel launches only, with no transfer to the host, so it can sit inside a captured CUDA graph.
 
-The tip strike is detected geometrically: the cue tip (a point on the cue axis) is swept over
-the step against the cue ball's surface, relative to the ball's own motion. On a hit the
-cue-strike model gets the tip velocity, the cue axis and the contact point. With
+The tip strike is detected geometrically: the tip's dome (a sphere of radius ``r_tip`` touching
+the tip apex from behind) is swept over the step against the cue ball, relative to the ball's
+own motion. On a hit the cue-strike model gets the tip velocity, the cue axis and the contact
+point, which lies on the line between the ball centre and the dome centre (Alciatore TP B-1). With
 ``sim.fast_forward[e] = 1`` (the default) the struck shot is then rolled out to rest within the
 same step, so its outcome (``sim.shot_done``, ``first_contact``, ``potted_mask``, ``pos``) is
 known immediately; with 0 the balls move on in real time.
@@ -66,7 +67,13 @@ def _detect_strike(
     contact: wp.array[T.vec3],
     budget: wp.array[T.Scalar],
 ):
-    """Sweep the cue tip from its previous position to the current one against the cue ball.
+    """Sweep the cue tip's dome from its previous position to the current one against the cue ball.
+
+    The dome is a sphere of radius r_tip whose front point is the tip apex. It touches the ball
+    when its centre is R + r_tip from the ball centre, at the point R along that line (Alciatore
+    TP B-1). r_tip = 0 sweeps the apex itself. The sphere is wider than the real tip: an axis that
+    passes the ball so far out that the real tip misses still touches, at a contact the strike
+    rejects as a miscue (beyond max_offset or the tip edge).
 
     Sets ``mask[e]`` and the cue state at contact when the tip reaches the ball, and the time
     budget the balls get for this step: all of ``dt``, the part of ``dt`` after the strike, or
@@ -77,8 +84,13 @@ def _detect_strike(
     one = T.Scalar(1.0)
     body = cue_body[e]
     xf = body_q[body]
+    r_tip = params[e, T.P_R_TIP]
     p1f = wp.transform_point(xf, tip_local)
-    p1 = wp.vec3d(T.Scalar(p1f[0]), T.Scalar(p1f[1]), T.Scalar(p1f[2]))
+    af = wp.normalize(wp.transform_vector(xf, axis_local))
+    # Dome centre, r_tip behind the apex; tip_prev holds the previous step's.
+    p1 = wp.vec3d(T.Scalar(p1f[0]), T.Scalar(p1f[1]), T.Scalar(p1f[2])) - r_tip * wp.vec3d(
+        T.Scalar(af[0]), T.Scalar(af[1]), T.Scalar(af[2])
+    )
     p0 = tip_prev[e]
     tip_prev[e] = p1
     mask[e] = 0
@@ -89,14 +101,15 @@ def _detect_strike(
     if state[e, T.CUE_BALL] >= T.POCKETED:
         return
     R = params[e, T.P_R]
+    reach = R + r_tip
     c = table_origin[e] + wp.vec3d(pos[e, T.CUE_BALL][0], pos[e, T.CUE_BALL][1], R)
-    # First s in [0, 1] where the tip reaches the ball's surface, coming from outside. The sweep is
-    # relative to the ball, which may itself be moving (it leaves faster than the cue follows).
+    # First s in [0, 1] where the dome reaches the ball, coming from outside. The sweep is relative
+    # to the ball, which may itself be moving (it leaves faster than the cue follows).
     d = p1 - p0 - dt * wp.vec3d(vel[e, T.CUE_BALL][0], vel[e, T.CUE_BALL][1], zero)
     f = p0 - c
     qa = wp.dot(d, d)
     qb = T.Scalar(2.0) * wp.dot(f, d)
-    qc = wp.dot(f, f) - R * R
+    qc = wp.dot(f, f) - reach * reach
     if qc <= zero or qa <= zero or qb >= zero:
         return
     disc = qb * qb - T.Scalar(4.0) * qa * qc
@@ -109,11 +122,10 @@ def _detect_strike(
     qd = body_qd[body]
     lever = p1f - wp.transform_point(xf, body_com[body])
     vf = wp.spatial_top(qd) + wp.cross(wp.spatial_bottom(qd), lever)
-    af = wp.transform_vector(xf, axis_local)
     mask[e] = 1
     tip_vel[e] = T.vec3(T.Scalar(vf[0]), T.Scalar(vf[1]), T.Scalar(vf[2]))
     cue_axis[e] = T.vec3(T.Scalar(af[0]), T.Scalar(af[1]), T.Scalar(af[2]))
-    contact[e] = p0 + s * d - c
+    contact[e] = (p0 + s * d - c) * (R / reach)
     if fast_forward[e] == 1:
         budget[e] = T.Scalar(T.T_INF)
     else:
@@ -370,7 +382,7 @@ def find_rig_bodies(model: newton.Model, num_envs: int):
     balls = [i for i, name in enumerate(labels) if name.split("/")[-1].startswith("ball_")]
     cue = sorted(cue, key=lambda i: world[i])
     balls = sorted(balls, key=lambda i: (world[i], int(labels[i].split("ball_")[-1])))
-    joints = [j for j, name in enumerate(model.joint_label) if name.endswith("linmot")]
+    joints = [j for j, name in enumerate(model.joint_label) if name.endswith("cue_joint")]
     joint_world = model.joint_world.numpy()
     joints = sorted(joints, key=lambda j: joint_world[j])
     linmot_dof = model.joint_qd_start.numpy()[joints]

@@ -32,11 +32,11 @@ from pooltool.physics.resolve.stick_ball.instantaneous_point import cue_strike
 from pooltool.physics.utils import tangent_surface_velocity
 
 # The starting parameters of snooker_physics.params.BallParams.
-R, M, G = 0.02625, 0.155, 9.81
+R, M, G = 0.02625, 0.1406, 9.81
 MU_S, MU_R, ALPHA_SP = 0.15889, 0.010348, 10.9
 U_SP = ALPHA_SP * 2.0 * R / (5.0 * G)  # pooltool: spin deceleration = 5 u_sp g / (2 R)
 MU_BB = (9.951e-3, 0.108, 1.088)
-M_CUE = 0.340
+M_CUE = 0.340  # BallParams.m_cue is now 0.351; test_pooltool pins this value
 SIN_THETA, MU_W = 0.4, 0.14
 TABLE_W, TABLE_L = 1.778, 3.569
 

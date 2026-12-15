@@ -8,6 +8,9 @@ from snooker_physics import types as T
 from snooker_physics.sim import BallSim
 
 P = BallParams()
+# The exactness tests below (stepping vs rollout, cache vs recompute) check the quadratic engine
+# without the nap; test_nap.py covers them with the nap, where chaos needs looser tolerances.
+NO_NAP = BallParams(k_nap=0.0)
 SPEC = TableSpec()
 OFFSET = P.R * np.sqrt(1 - P.sin_theta**2)  # closest a ball centre gets to a cushion nose line
 
@@ -64,11 +67,11 @@ def test_random_shots_end_in_a_valid_rest_state(device, bb_model):
 def test_energy_never_increases_and_stepping_matches_rollout(device):
     n = 16
     shots = random_shots(n, seed=21)
-    whole = BallSim(n, device=device)
+    whole = BallSim(n, params=NO_NAP, device=device)
     whole.strike(**shots)
     reference = whole.rollout()
 
-    stepped = BallSim(n, device=device)
+    stepped = BallSim(n, params=NO_NAP, device=device)
     stepped.strike(**shots)
     energy = kinetic_energy(stepped)
     for _ in range(int(reference.time.max() / 0.05) + 2):
@@ -89,7 +92,7 @@ def test_same_shot_gives_identical_results_and_small_launches_change_nothing(dev
     shots = random_shots(n, seed=4)
     results = []
     for max_events in (256, 256, 3):
-        sim = BallSim(n, device=device, max_events_per_launch=max_events)
+        sim = BallSim(n, params=NO_NAP, device=device, max_events_per_launch=max_events)
         sim.strike(**shots)
         results.append(sim.rollout())
     np.testing.assert_array_equal(results[0].pos, results[1].pos)
@@ -224,7 +227,7 @@ def test_per_environment_parameters(device):
     on_table[T.CUE_BALL] = True
     sim = BallSim(2, params=params, device=device)
     sim.reset(pos, on_table)
-    sim.strike(speed=0.6, azimuth=np.pi / 2)
+    sim.strike(speed=0.5, azimuth=np.pi / 2)  # slow enough that neither ball reaches the top cushion
     result = sim.rollout()
     travelled = result.pos[:, T.CUE_BALL, 1] + 1.0
     assert travelled[1] > 1.6 * travelled[0] > 0
@@ -253,7 +256,7 @@ def test_event_cache_gives_the_same_shots_as_recomputing_everything(device, bb_m
     shots = random_shots(n, seed=100 + bb_model)
     results = []
     for mode in (0, 1):
-        sim = BallSim(n, device=device, bb_model=bb_model, cushion_model=cushion_model)
+        sim = BallSim(n, params=NO_NAP, device=device, bb_model=bb_model, cushion_model=cushion_model)
         sim.cache_mode = mode
         sim.strike(**shots)
         results.append((sim.rollout(), sim.ev_count.numpy().copy(), sim.ev_type.numpy().copy()))

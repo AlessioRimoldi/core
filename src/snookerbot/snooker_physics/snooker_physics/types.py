@@ -43,6 +43,7 @@ ST_EVENT_CAP = 2
 ST_ZERO_TIME_CASCADE = 4
 ST_MISCUE = 8
 ST_LOG_OVERFLOW = 16
+ST_REFINE_CAP = 32  # a contact on a nap-curved path did not converge; it was re-checked later instead
 
 # Model selectors
 BB_CLOSED_FORM = 0
@@ -79,7 +80,9 @@ P_E_TIP = 22
 P_M_END = 23
 P_MU_TIP = 24
 P_MAX_OFFSET = 25
-NUM_PARAMS = 26
+P_R_TIP = 26
+P_D_TIP = 27
+NUM_PARAMS = 28
 
 # Numerical settings (not physical parameters)
 MAX_LOGGED_EVENTS = 256
@@ -97,6 +100,14 @@ V_SEP_MIN = 5.0e-3  # m/s
 MAX_ZERO_TIME_EVENTS = 64
 # "No event" marker for event times.
 T_INF = 1.0e30
+# Balls curving under the nap (motion.nap_*). A curving ball looks ahead only as far as its path
+# stays within NAP_SLACK_MAX of its quadratic expansion, so the cheap distance tests still reject
+# most pairs. A candidate contact is refined on the exact path until the expansion error is below
+# NAP_TOL (well inside TOL_CONTACT), in at most MAX_REFINE rounds.
+NAP_SLACK_MAX = 1.0e-3  # m
+NAP_TOL = 1.0e-10  # m
+MAX_REFINE = 48
+NEWTON_POLISH = 16  # Newton steps on the exact gap once a contact on a curved path is located
 
 
 @wp.struct
@@ -129,6 +140,8 @@ class Params:
     m_end: Scalar
     mu_tip: Scalar
     max_offset: Scalar
+    r_tip: Scalar
+    d_tip: Scalar
 
 
 @wp.func
@@ -160,4 +173,6 @@ def load_params(params: wp.array2d[Scalar], e: int) -> Params:
     p.m_end = params[e, P_M_END]
     p.mu_tip = params[e, P_MU_TIP]
     p.max_offset = params[e, P_MAX_OFFSET]
+    p.r_tip = params[e, P_R_TIP]
+    p.d_tip = params[e, P_D_TIP]
     return p
