@@ -1,0 +1,76 @@
+<?xml version="1.0"?>
+<!-- Base plate: a box with rounded vertical edges. Its mass is its share of the weighed frame, from frame.xacro;
+     the inertia is that of a plain box (the rounded corners are 0.5 % of the area).
+     Frame base_plate: origin in the middle of the bottom face, z up. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+        <xacro:macro name="rounded_box_geom" params="L W H r">
+            <visual>
+                <origin xyz="0 0 ${H/2}"/>
+                <geometry>
+                    <box size="${L} ${W-2*r} ${H}"/>
+                </geometry>
+                <material name="base_plate_grey">
+                    <color rgba="0.6 0.6 0.62 1"/>
+                </material>
+            </visual>
+            <collision>
+               <origin xyz="0 0 ${H/2}"/>
+               <geometry>
+                    <box size="${L} ${W-2*r} ${H}"/>
+               </geometry>
+            </collision>
+
+            <visual>
+                <origin xyz="0 0 ${H/2}"/>
+                <geometry>
+                    <box size="${L-2*r} ${W} ${H}"/>
+                </geometry>
+                <material name="base_plate_grey"/>
+            </visual>
+            <collision>
+               <origin xyz="0 0 ${H/2}"/>
+               <geometry>
+                    <box size="${L-2*r} ${W} ${H}"/>
+               </geometry>
+            </collision>
+
+            <xacro:corner x="${ L/2-r}" y="${ W/2-r}" r="${r}" H="${H}"/>
+            <xacro:corner x="${-L/2+r}" y="${ W/2-r}" r="${r}" H="${H}"/>
+            <xacro:corner x="${ L/2-r}" y="${-W/2+r}" r="${r}" H="${H}"/>
+            <xacro:corner x="${-L/2+r}" y="${-W/2+r}" r="${r}" H="${H}"/>
+        </xacro:macro>
+
+        <xacro:macro name="corner" params="x y r H">
+            <visual>
+                <origin xyz="${x} ${y} ${H/2}"/>
+                <geometry><cylinder radius="${r}" length="${H}"/></geometry>
+                <material name="base_plate_grey"/>
+            </visual>
+            <collision>
+                <origin xyz="${x} ${y} ${H/2}"/>
+                <geometry><cylinder radius="${r}" length="${H}"/></geometry>
+            </collision>
+        </xacro:macro>
+
+        <xacro:macro name="base_plate" params="parent mass *origin">
+            <xacro:property name="cfg" value="${xacro.load_yaml('$(find snookerbot_description)/config/assembly.yaml')}"/>
+            <xacro:property name="L" value="${cfg['base_plate']['size'][0]}"/>
+            <xacro:property name="W" value="${cfg['base_plate']['size'][1]}"/>
+            <xacro:property name="H" value="${cfg['base_plate']['size'][2]}"/>
+            <xacro:property name="r" value="${cfg['base_plate']['radius']}"/>
+
+            <link name="base_plate">
+                <xacro:rounded_box_geom L="${L}" W="${W}" H="${H}" r="${r}"/>
+                <inertial>
+                    <origin xyz="0 0 ${H/2}" rpy="0 0 0"/>
+                    <mass value="${mass}"/>
+                    <inertia ixx="${mass/12*(W*W + H*H)}" iyy="${mass/12*(L*L + H*H)}" izz="${mass/12*(L*L + W*W)}" ixy="0" ixz="0" iyz="0"/>
+                </inertial>
+            </link>
+            <joint name="${parent}_to_base_plate" type="fixed">
+                <parent link="${parent}"/>
+                <child link="base_plate"/>
+                <xacro:insert_block name="origin"/>
+            </joint>
+        </xacro:macro>
+</robot>

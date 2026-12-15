@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <xacro:include filename="$(find snookerbot_description)/urdf/mount_box.xacro"/>
+    <xacro:include filename="$(find snookerbot_description)/urdf/base_plate.xacro"/>
+    <xacro:include filename="$(find snookerbot_description)/urdf/inverter.xacro"/>
+    <xacro:include filename="$(find snookerbot_description)/urdf/control_box.xacro"/>
+    <xacro:include filename="$(find snookerbot_description)/urdf/linmot_control_box.xacro"/>
+
+    <xacro:macro name="frame" params="parent *origin">
+        <xacro:property name="cfg" value="${xacro.load_yaml('$(find snookerbot_description)/config/assembly.yaml')}"/>
+        <xacro:property name="t" value="${cfg['base_plate']['size'][2]}"/>
+
+        <!-- The base plate, the box profiles and the box top plate were weighed as one piece (frame.mass).
+             Split: the plates take their solid aluminium mass, the profiles the rest. -->
+        <xacro:property name="rho" value="${cfg['frame']['plate_density']}"/>
+        <xacro:property name="bp" value="${cfg['base_plate']}"/>
+        <xacro:property name="mb" value="${cfg['mount_box']}"/>
+        <xacro:property name="m_base" value="${rho * (bp['size'][0]*bp['size'][1] - (4 - pi)*bp['radius']**2) * bp['size'][2]}"/>
+        <xacro:property name="m_top" value="${rho * mb['size'][0] * mb['size'][1] * mb['top_plate_thickness']}"/>
+        <xacro:property name="m_prof" value="${cfg['frame']['mass'] - m_base - m_top}"/>
+
+        <!-- Adding base plate -->
+        <xacro:base_plate parent="${parent}" mass="${m_base}">
+            <xacro:insert_block name="origin"/>
+        </xacro:base_plate>
+
+        <!-- Adding box-->
+        <xacro:mount_box parent="base_plate" profile_mass="${m_prof}" top_plate_mass="${m_top}">
+            <origin xyz="${cfg['mount_box']['on_base_plate'][0]} ${cfg['mount_box']['on_base_plate'][1]} ${t}"
+            rpy="0 0 ${cfg['mount_box']['on_base_plate'][2]}"/>
+        </xacro:mount_box>
+
+        <!-- Adding inverter -->
+        <xacro:inverter_box parent="base_plate">
+        <origin xyz="${cfg['inverter_box']['on_base_plate'][0]} ${cfg['inverter_box']['on_base_plate'][1]} ${t}"
+        rpy="0 0 ${cfg['inverter_box']['on_base_plate'][2]}"/>
+        </xacro:inverter_box>
+
+        <!-- Adding linmot control box -->
+        <xacro:linmot_control_box parent="base_plate">
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        </xacro:linmot_control_box>
+
+        <!-- Adding UR3 control box -->
+        <xacro:control_box parent="base_plate">
+        <origin xyz="${cfg['control_box']['on_base_plate'][0]} ${cfg['control_box']['on_base_plate'][1]} ${t}"
+        rpy="0 0 ${cfg['control_box']['on_base_plate'][2]}"/>
+        </xacro:control_box>
+
+
+    </xacro:macro>
+</robot>

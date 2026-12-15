@@ -1,0 +1,59 @@
+# Mounting geometry of the SnookerBot. Values marked "unmeasured" are placeholders.
+frame:                      # base plate + mount box profiles + top plate, bolted into one piece
+  mass: 29.830              # [kg] weighed together, mean of 6 weighings, 2026-12-01
+  plate_density: 2700.0     # [kg/m3] solid aluminium: the plates take their solid mass, the profiles the rest (frame.xacro)
+
+mount_box:
+  size: [0.50, 0.54, 0.4335]  # L (along the MiR long side) x W x H [m], measured 2026-11-23
+  beam_side: 0.04
+  top_plate_thickness: 0.01 # [m] plate on top of the profiles, from H to H + thickness
+  on_base_plate: [0.137, 0.0, 0.0] # x, y, yaw on base plate [m, m, rad]
+
+support_plate:
+  size: [0.40, 0.40, 0.014] # L x W x H [m]
+  mass: 4.398               # [kg]
+  on_frame: [0.05, -0.07, 0]
+
+ur_on_support_plate: [0.12, 0.12, 0.0]  # x, y, yaw of UR base support_plate, measured 2026-12-01
+control_box:                # UR CB3.1 controller with the teach pendant on its holder
+  mass: 16.04                # [kg] box + pendant + cables, weighed together
+  on_base_plate: [-0.3, 0.0, !degrees 180.0] # x, y, yaw of control box on base plate
+
+inverter_box:
+  size: [0.2, 0.25, 0.083] # L x W x H [m]
+  mass: 2.5812
+  on_base_plate: [0.225, 0., 0.0] # x, y, yaw of inverter on base plate
+
+linmot_control_box:
+  size: [0.2, 0.3, 0.188] # L x W x H [m]
+  mass: 5.1396
+  on_base_plate: [0.0, 0.0, 0.0]  # x, y, yaw of inverter on base plate
+
+base_plate:
+  size: [0.855, 0.54, 0.015] # L x W x H [m]
+  radius: 0.05              # corner radius [m]
+  on_mir: [0.0, 0.0, 0.0]
+
+mir:
+  mass: 66.5                # [kg] whole MiR100 (battery, wheels, scanners), weighed with two methods 2026-12-02; mir_description says 78.2
+
+cue:
+  mount:                    # 3D-printed LinMot mount, meshes/linmot_mount
+    mass: 0.28              # [kg]  unmeasured: 228 cm3 mesh volume x 1.24 g/cm3 solid PLA, an upper bound
+  stator:                   # LinMot PS01-23x160H-HP-R, see docs/linmot_info.md
+    length: 0.242           # [m]  datasheet (connector type)
+    radius: 0.0115          # [m]  datasheet, Ø23
+    mass: 0.45              # [kg] datasheet
+    front_on_mount: -0.0052 # [m]  y of the stator's front face in frame linmot_mount; axis at x = z = 0 (STL bore fit)   estimated: rear face flush with RearJig, photos agree within 3 mm
+  slider:                   # LinMot PL01-12x420/380-HP
+    length: 0.42            # [m]  measured 2026-11-30
+    radius: 0.006           # [m]
+    mass: 0.34              # [kg] datasheet
+    front_at_home: 0.014    # [m]  slider front end ahead of the stator's front face at cue_joint = 0 (drive home)   unmeasured: assumed start of the standard stroke
+  limits:                   # cue_joint
+    lower: 0.0              # [m]
+    upper: 0.16             # [m]   legacy shot target; the standard stroke would allow 0.21
+    velocity: 5.2           # [m/s] datasheet @ 72 VDC; 72 V supply confirmed 2026-11-30
+    effort: 138.0           # [N]   datasheet peak @ 72 VDC
+  piece: sawn_tip_120       # cue on the slider, from config/cues.yaml
+  on_tool0: [0.1275, 0.0, 0.031, 3.14159265, 0.0, -1.57079633]  # [x, y, z, roll, pitch, yaw] of linmot_mount in tool0   estimated from the STL: TopPart's Ø31 x 6.1 mm centring boss at mount (0, 127.5) mm sits in the flange's Ø31.5 socket, flange face = TopPart top face around the boss at z = 31 mm; tool0 x along the cue; the turn about the flange is unmeasured

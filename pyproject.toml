@@ -74,6 +74,8 @@ ignore = ["E501"]  # line length handled by black
 # Physics notation (R, T) and constructs Warp kernels need: `int(0)` declares a mutable
 # variable, and kernels support neither tuple membership tests nor conditional expressions.
 "src/snookerbot/snooker_physics/**" = ["N803", "N806", "N812", "UP018", "SIM102", "SIM108", "SIM109"]
+# Transform notation (T, R, origin_T) in the robot description tools.
+"src/snookerbot/snookerbot_description/tools/**" = ["N802", "N803", "N806"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["core_rl", "snooker_physics"]
