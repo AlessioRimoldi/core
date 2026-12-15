@@ -4,10 +4,11 @@
     pixi run python src/snookerbot/snooker_physics/tools/run_rig_env.py --num-envs 4096 --steps 300
 
 Every environment pushes its cue with a constant force: the cue strikes the cue ball once, the
-shot is played out (fast-forward by default) and the episode ends. Checks: one strike per
-episode, the ball speed the cue-strike model predicts, the cue ball hits the red, and the ball
-poses in the Newton state follow the ball simulator. Reports the time per environment step with
-and without the ball simulator's callbacks, and whether the CUDA-graph path was used.
+shot is played out (fast-forward by default) and the episode ends. Checks: the ball speed the
+cue-strike model predicts, the cue ball hits the red without a double hit (a double hit earns no
+reward), and the ball poses in the Newton state follow the ball simulator. Reports the time per
+environment step with and without the ball simulator's callbacks, and whether the CUDA-graph path
+was used.
 """
 
 import argparse
@@ -46,7 +47,7 @@ with launch_simulation(cfg, {"device": args.device}):
     if args.k_nap is not None:
         params = env.balls.params.numpy()
         params[:, T.P_K_NAP] = args.k_nap
-        env.balls.params.assign(params)
+        env.balls.set_params(params)  # validated (k_nap must stay below 1)
     env.reset()
     from isaaclab_newton.physics import NewtonManager
 

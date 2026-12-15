@@ -198,7 +198,8 @@ class RigEnv(DirectRLEnv):
     def _get_rewards(self) -> torch.Tensor:
         done = wp.to_torch(self.balls.shot_done) == 1
         hit = wp.to_torch(self.balls.first_contact) >= 1
-        return (done & hit).to(torch.float32)
+        foul = (wp.to_torch(self.balls.status) & T.ST_DOUBLE_HIT) != 0  # the cue touched the cue ball twice
+        return (done & hit & ~foul).to(torch.float32)
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         done = wp.to_torch(self.balls.shot_done) == 1

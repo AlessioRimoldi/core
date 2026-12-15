@@ -190,6 +190,17 @@ def _clear_where(env_mask: wp.array[int], flag: wp.array[int]):
 
 
 @wp.kernel(enable_backward=False)
+def _reset_tip_where(
+    env_mask: wp.array[int], tip_valid: wp.array[int], armed: wp.array[int], pending: wp.array[wp.vec3f]
+):
+    e = wp.tid()
+    if env_mask[e] != 0:
+        tip_valid[e] = 0
+        armed[e] = 1
+        pending[e] = wp.vec3f(0.0, 0.0, 0.0)
+
+
+@wp.kernel(enable_backward=False)
 def _write_ball_poses(
     pos: wp.array2d[T.vec2],
     state: wp.array2d[int],
@@ -233,6 +244,9 @@ class NewtonBallCoupling:
         device = model.device
         if wp.get_device(device) != sim.device:
             raise ValueError("the Newton model and the ball simulator must be on the same device")
+        radii = sim.params.numpy()[:, T.P_R]
+        if np.any(radii != radii[0]):
+            raise ValueError("every environment needs the same ball radius: the Newton ball spheres share one radius")
         n = sim.num_envs
         ball_bodies = np.asarray(ball_bodies, dtype=np.int32).reshape(n, T.NUM_BALLS)
         self.ball_body = wp.array(ball_bodies, dtype=int, device=device)
@@ -246,13 +260,23 @@ class NewtonBallCoupling:
         self.mask = wp.zeros(n, dtype=int, device=device)  # 1 where the cue struck the ball in the last call
         self.pending = wp.zeros(n, dtype=wp.vec3f, device=device)
         self.pending_point = wp.zeros(n, dtype=wp.vec3f, device=device)
+        # 1 until the cue strikes; a further tip contact in the same shot is a double hit (ST_DOUBLE_HIT)
+        self.armed = wp.full(n, 1, dtype=int, device=device)
 
     def reset_tip(self, env_mask=None):
-        """Forget the previous tip position (after teleporting the cue), for all or the masked environments."""
+        """Start a new shot attempt for all or the masked environments (after teleporting the cue):
+        forget the previous tip position and any recoil not yet applied, and arm the next strike."""
         if env_mask is None:
             self.tip_valid.zero_()
+            self.pending.zero_()
+            self.armed.fill_(1)
         else:
-            wp.launch(_clear_where, dim=self.sim.num_envs, inputs=[env_mask, self.tip_valid], device=self.model.device)
+            wp.launch(
+                _reset_tip_where,
+                dim=self.sim.num_envs,
+                inputs=[env_mask, self.tip_valid, self.armed, self.pending],
+                device=self.model.device,
+            )
 
     def apply_recoil(self, state: newton.State, dt: float):
         """Add the reaction of the last strike to the cue body's force for this step (once)."""
@@ -307,7 +331,8 @@ class NewtonBallCoupling:
             ],
             device=device,
         )
-        sim.strike_with_cue(mask=self.mask)
+        sim.strike_with_cue(mask=self.mask, armed=self.armed)
+        wp.launch(_clear_where, dim=sim.num_envs, inputs=[self.mask, self.armed], device=device)  # one strike per shot
         wp.launch(
             _stage_recoil,
             dim=sim.num_envs,

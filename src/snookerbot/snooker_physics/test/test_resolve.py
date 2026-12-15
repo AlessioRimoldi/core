@@ -331,3 +331,22 @@ def test_mirror_model_and_minimum_separation(device):
         v1, _, j = cushion(device, [0.4, 0.0], [0.0, 0.0, 0.0], model=model)
         np.testing.assert_allclose(v1[0], [0.4, -T.V_SEP_MIN])
         assert j[0] == 0.0
+
+
+def test_speed_dependent_ball_ball_restitution(device):
+    """e = e_bb - ke_bb * v_n: a head-on stun hit at 2 m/s sends the object ball off at (1 + e) / 2 * v."""
+    params = BallParams(ke_bb=0.02)
+    _, _, vj1, _, _ = ball_ball(device, [2.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0], [0.0, 0.0, 0.0], params=params)
+    e = params.e_bb - params.ke_bb * 2.0
+    np.testing.assert_allclose(vj1[0], [(1 + e) / 2 * 2.0, 0.0], atol=1e-12)
+
+
+def test_cloth_friction_stops_the_bed_slip_but_never_reverses_it(device):
+    """With a grippy cloth the cloth term is capped at what stops the pressed ball's bed slip: after
+    it, that ball rolls on the cloth (zero slip), it does not slide backwards."""
+    params = BallParams(mu_s=50.0)  # grippy enough that the cap binds
+    v, _ = cut_shot(2.0, 20.0)
+    w_follow = [-v[1] / R, v[0] / R, 0.0]
+    vi1, wi1, vj1, wj1, _ = ball_ball(device, v, w_follow, [0.0, 0.0], [0.0, 0.0, 0.0], params=params, model=T.BB_CLOTH_TERM)
+    slips = [np.linalg.norm([a[0] - R * b[1], a[1] + R * b[0]]) for a, b in ((vi1[0], wi1[0]), (vj1[0], wj1[0]))]
+    assert min(slips) < 1e-12

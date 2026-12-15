@@ -260,3 +260,14 @@ def test_end_of_segment_snaps_leftovers_to_zero(device):
     np.testing.assert_allclose(slip(v1[0], w1[0]), 0.0, atol=1e-15)  # sliding -> rolling locks the spin
     assert np.all(v1[1:] == 0.0) and np.all(w1[1:, :2] == 0.0)
     assert w1[1, 2] == 4.0 and w1[3, 2] == 0.0
+
+
+def test_spin_decay_multipliers_act_in_their_own_state(device):
+    """Vertical spin decays at alpha_sp * k_slide while sliding and alpha_sp * k_roll while rolling."""
+    params = BallParams(k_slide=0.5, k_roll=2.0)
+    tau = 0.1
+    v = [[1.0, 0.0], [1.0, 0.0]]
+    w = [[0.0, 0.0, 20.0], [0.0, 1.0 / P.R, 20.0]]  # sliding (no spin about y), rolling
+    out = run_evolve(device, [T.SLIDING, T.ROLLING], [[0.0, 0.0]] * 2, v, w, [tau, tau], params=params)
+    expected = 20.0 - params.alpha_sp * np.array([params.k_slide, params.k_roll]) * tau
+    np.testing.assert_allclose(out["w"][:, 2], expected, rtol=1e-12)

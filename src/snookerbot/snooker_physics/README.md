@@ -14,14 +14,22 @@ import numpy as np
 from snooker_physics.sim import BallSim
 
 sim = BallSim(num_envs=4096, device="cuda:0")   # start-of-frame layout in every environment
-sim.strike(speed=2.0, azimuth=np.pi / 2, side=0.2, height=-0.1)   # scalars or one value per env
+sim.strike(speed=2.0, azimuth=np.pi / 2, side=0.2, height=-0.1)   # cue-axis offsets / R; scalars or per env
 result = sim.rollout()                           # run every shot until all balls are at rest
 result.pos, result.potted_mask, result.first_contact, sim.events(env=0)
 ```
 
 Next to a robot simulation, call `sim.strike_with_cue(tip_vel, cue_axis, contact)` when the tip
 reaches the cue ball (afterwards `sim.recoil` is the impulse to apply to the cue) and
-`sim.advance(dt)` every step. A shot advanced in steps ends where `rollout()` ends.
+`sim.advance(dt)` every step. A shot advanced in steps ends where `rollout()` ends (see the
+numerical notes for how closely).
+
+`side` and `height` are offsets of the cue axis from the ball centre, as fractions of R (what the
+robot commands); the tip's rounded dome touches the ball at R / (R + r_tip) of that (Alciatore TP
+B-1), exactly as the Newton coupling's tip sweep does. `max_offset` caps the same cue-axis offset.
+
+Parameters are checked when they are set (`BallSim(params=...)`, `sim.set_params(...)`): `k_nap` in
+[0, 1), a nap direction when `k_nap` > 0, positive friction and spin decay, restitutions in [0, 1].
 
 Frame: origin at the centre of the playing area, x across the width, +y from the baulk cushion to
 the top cushion, z up. Ball 0 is the cue ball, 1-15 the reds, 16-21 yellow, green, brown, blue,
@@ -73,8 +81,14 @@ pixi run python src/snookerbot/snooker_physics/tools/view_table.py [--render DIR
 
 **Shot outcomes.** With `sim.fast_forward[e] = 1` (default) a struck shot is rolled out to rest
 within the step of the strike: `sim.shot_done`, `first_contact`, `potted_mask` and `pos` hold the
-outcome at the next step, and no idle robot steps are simulated. With 0 the balls move in real
+outcome at the next step, and no idle robot steps are simulated (unless the shot needs more than
+`max_events_per_launch` events: it then finishes in real time). With 0 the balls move in real
 time, for when cameras must see them. `sim.reset_envs(mask)` resets environments on the device.
+
+The coupling arms one strike per shot: a later tip contact in the same shot (e.g. the cue's
+follow-through) is applied but keeps the shot's clock, first contact and pots, and sets
+`ST_DOUBLE_HIT` (a foul; the rig env gives no reward for it). `coupling.reset_tip(mask)` starts the
+next attempt. Striking a potted or absent cue ball does nothing but set `ST_NO_CUE_BALL`.
 
 ## What is modelled
 
@@ -91,7 +105,9 @@ time, for when cameras must see them. `sim.reset_envs(mask)` resets environments
 
 Not modelled: balls leaving the bed, the nap while a ball slides, the side-spin x nap swerve,
 table tilt, cushion compliance, contacts between the robot and the balls other than the tip
-strike, the rules of the game. (Table tilt and a side-spin x nap push have the same form as the
+strike, the rules of the game, and friction from the bed during the cue strike (the bed is rigid
+and frictionless while the tip is in contact, so a centre hit gets slightly faster with cue
+elevation: 2.485 / 2.519 m/s at 0 / 15 degrees; check elevated shots against tracked ones, B7). (Table tilt and a side-spin x nap push have the same form as the
 nap push, a constant force while rolling, so they would fit the same closed form.)
 
 ## Parameters
@@ -135,7 +151,12 @@ against it (+18 % / -13 % at 0.15). Calibrate both effects from overhead-camera 
 shots across and along the table. `k_nap` must be below 1, or balls would never stop.
 
 Pass an array of shape `(num_envs, NUM_PARAMS)` to `BallSim` to give every environment its own
-parameter set (domain randomisation, or one calibration candidate per environment).
+parameter set (domain randomisation, or one calibration candidate per environment). The default
+layout uses each environment's own R; the Newton coupling needs one R for all environments (its
+ball spheres share a radius).
+
+With the default tip, `mu_tip` never decides a miscue: the dome's edge (cue-axis offset 0.66 R) and
+`max_offset` (0.70 R) come first, so tracked miscues cannot calibrate it.
 
 ## Tests
 
@@ -189,7 +210,9 @@ of table time each), no nap / nap:
 | Stepped at 1/120 s (`--stepped`), mean per step | 1.4 / 5.2 ms | - | - |
 | Stepped, all tables at rest | 0.08 ms | - | - |
 
-The nap costs about 3.5x on this GPU and 2.5x on the CPU. The logged events per shot hardly
+The nap costs about 3.5x on this GPU and 2.5x on the CPU. (2026-12-15: testing a cushion segment's extent at
+the located contact instead of on the widened search, which fixed balls going through cushions, costs
+about 13 % of the nap rollout rate: 3,700 -> 3,200 shots/s at 4,096 envs on this machine.) The logged events per shot hardly
 change; the cost is the closed-form motion of curving balls (a float64 Newton solve with exp and
 log for every curving ball at every event, which this GPU runs slowly), their look-ahead
 re-checks and the refinement of their contacts. Larger or smaller look-ahead budgets
@@ -212,10 +235,22 @@ both; it has not been needed yet.
   distance is refined on the exact paths until the bound is below 1e-10 m (`NAP_TOL`), then
   polished by Newton on the exact gap, so contact times do not depend on where a search started
   (`test/test_nap.py` checks 80 random scenarios against ODE event location; a one-off run of
-  the same check on 10,000 CPU and 2,000 GPU scenarios found no mismatch). Slow curving balls make many
-  glancing contacts, which amplify rounding: with the nap on, results of the same shot computed
-  in different step sizes or cache modes differ by about 1e-10 to 1e-9 m (median), occasionally
-  1e-7 m in a long chain of collisions; without the nap they agree to 1e-11 m.
+  the same check on 10,000 CPU and 2,000 GPU scenarios found no mismatch). The searches look for
+  the crossing of a cushion's whole line or circle; whether the contact is on the segment or jaw
+  arc itself is tested once it is located (testing it earlier dropped contacts of balls running
+  along a cushion past a middle pocket). Slow curving balls make many glancing contacts, which
+  amplify rounding: with the nap on, results of the same shot computed in different step sizes or
+  cache modes differ by about 1e-10 to 1e-9 m (median). Rarely, with or without the nap, they
+  differ by up to 1-2 mm (and CPU vs GPU likewise): a cushion impact with 128 integration steps is
+  not smooth in its input in about 0.1-0.2 % of impacts (a 1e-15 change can move the rebound spin
+  by up to 0.5 % of the speed), and the shots that follow amplify that. The outcomes (pots, first
+  contact) did not change in the checks (2026-12-15), but finite-difference fits through cushion
+  contacts should use more `cushion_steps`.
+- A ball that starts inside a cushion (by any depth) and moves further in bounces at once.
+- Exactly simultaneous contacts (a ball touching two others at the same instant) are resolved one
+  after the other in a fixed order set by the ball indices, so such results depend on the
+  numbering (a symmetric double hit sends the two balls off at 0.31 and 0.69 m/s).
 - The Mathavan cushion integration is second order while a contact keeps sliding, first order
   when a slip stops during the impact. Worst-case error at 128 steps: 0.13 % of the speed in
-  velocity and 0.46 % in surface speed (`cushion_steps` changes it).
+  velocity and 0.46 % in surface speed on the test grid; 0.12 % in velocity and 0.63 % in spin x R
+  over 3,000 random impacts (`cushion_steps` changes it).

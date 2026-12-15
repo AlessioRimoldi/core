@@ -133,7 +133,7 @@ with launch_simulation(cfg, {"device": "cuda:0"}):
     if args.k_nap is not None:
         params = env.balls.params.numpy()
         params[:, T.P_K_NAP] = args.k_nap
-        env.balls.params.assign(params)
+        env.balls.set_params(params)  # validated (k_nap must stay below 1)
     env.reset()
     step_dt = cfg.sim.dt * cfg.decimation
     action = torch.full((env.num_envs, 1), args.force, device=env.device)

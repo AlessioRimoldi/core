@@ -84,12 +84,19 @@ def ball_line_time(
     closing = wp.dot(n, v)
     closing_accel = wp.dot(n, a)
     t = Scalar(-1.0)
-    if margin <= Scalar(TOL_CONTACT) and margin > -Scalar(TOL_CONTACT):
+    # Touching or overlapping (to any depth, like the circles: a ball that starts or is pushed inside
+    # the nose line must still bounce, not tunnel) and closing: a contact now.
+    if margin <= Scalar(TOL_CONTACT):
         if closing > Scalar(TOL_CLOSING) or (closing > -Scalar(TOL_CLOSING) and closing_accel > zero):
             t = zero
     if t < zero:
         t = first_downward_crossing(zero, zero - s3, Scalar(-0.5) * closing_accel - s2, -closing, margin, T)
     if t < zero:
+        return t
+    # On a curved (nap) path this is the crossing of the widened distance, which can lie far before
+    # the real contact (for a ball running almost parallel to the rail, over the pocket mouth): the
+    # caller tests the extent once it has located the real contact (step._on_element).
+    if s2 != zero or s3 != zero:
         return t
     # The contact must lie on the segment, not on its extension. The small overlap with the
     # neighbouring jaw arc makes sure no gap is left between the two.
@@ -120,10 +127,13 @@ def ball_arc_time(
     t = circle_entry_time(r - c, v, a, radius + offset, s2, s3, T)
     if t < Scalar(0.0):
         return t
-    # The contact must lie on the arc, not on the rest of its circle. A widening of s moves the
-    # contact direction by up to about s / radius (the factor 2 covers the chord-to-angle error).
+    # On a curved (nap) path the extent is tested on the exact path, once the contact is located
+    # (step._on_element); see ball_line_time.
+    if s2 != Scalar(0.0) or s3 != Scalar(0.0):
+        return t
+    # The contact must lie on the arc, not on the rest of its circle.
     direction = wp.normalize(r + v * t + Scalar(0.5) * t * t * a - c)
-    if wp.dot(direction, arc_dir) < cos_half - Scalar(1.0e-12) - Scalar(2.0) * _slack_at(s2, s3, t) / radius:
+    if wp.dot(direction, arc_dir) < cos_half - Scalar(1.0e-12):
         return Scalar(-1.0)
     return t
 
