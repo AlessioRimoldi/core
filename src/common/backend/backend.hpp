@@ -50,6 +50,11 @@ class Backend {
 
     // Notify backend when a controller is active
     virtual void set_controller_active(bool /*active*/) {}
+
+    // False after a fault the backend cannot clear by itself (lost link, E-stop, drive error); the
+    // hardware interface then returns ERROR so ros2_control stops the controllers. fault() says why.
+    virtual bool ok() const { return true; }
+    virtual std::string fault() const { return {}; }
 };
 
 }  // namespace common

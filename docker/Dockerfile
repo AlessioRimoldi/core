@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y \
 
 # Python virtual environment
 WORKDIR /ros2_ws/core
-COPY --from=ghcr.io/prefix-dev/pixi:latest /usr/local/bin/pixi /usr/local/bin/pixi
+COPY --from=ghcr.io/prefix-dev/pixi:0.84.2 /usr/local/bin/pixi /usr/local/bin/pixi
 COPY pyproject.toml pixi.lock ./
 COPY scripts/* scripts/
 RUN pixi install --all --frozen && pixi run fetch-robot-descriptions
@@ -28,11 +28,14 @@ RUN apt-get update && apt-get install -y \
     ros-jazzy-ur-robot-driver \
     && rm -rf /var/lib/apt/lists/*
 
-# ros2_control mujoco binding, caveat: main tracks the latest ROS release, it will break in th future.
+# ros2_control mujoco binding, pinned to the commits this image was built and tested with (2026-11):
+# their main/master branches track the latest ROS release and break Jazzy builds.
 RUN mkdir -p /ros2_ws/core/thirdparty && \
     cd /ros2_ws/core/thirdparty && \
-    git clone https://github.com/ros-controls/mujoco_ros2_control.git -b main && \
-    git clone https://github.com/pal-robotics/mujoco_vendor.git -b master && \
+    git clone https://github.com/ros-controls/mujoco_ros2_control.git && \
+    git -C mujoco_ros2_control checkout e254f77d7864233624bb81a344d9e720e50a18fe && \
+    git clone https://github.com/pal-robotics/mujoco_vendor.git && \
+    git -C mujoco_vendor checkout 1c46fbb511b39977aede38aef7c9d335b7f2eb77 && \
     cd /ros2_ws && \
     . /opt/ros/jazzy/setup.sh && \
     colcon build --symlink-install --packages-up-to mujoco_ros2_control

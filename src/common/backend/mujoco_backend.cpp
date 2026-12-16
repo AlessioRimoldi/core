@@ -213,6 +213,7 @@ void MujocoBackend::step(double control_period_s) {
     if (control_period_s <= 0.0) return;
 
     const int num_substeps = std::max(1, static_cast<int>(std::round(control_period_s / mj_model_->opt.timestep)));
+    absl::MutexLock data_lock(&data_mu_);
     for (int i = 0; i < num_substeps; i++) {
         mj_step(mj_model_, mj_data_);
     }
@@ -321,7 +322,7 @@ void MujocoBackend::publish_scene_tf() {
     auto stamp = node_->now();
 
     {
-        absl::MutexLock lock(&control_mu_);
+        absl::MutexLock lock(&data_mu_);
         for (size_t i = 0; i < scene_body_ids_.size(); ++i) {
             int id = scene_body_ids_[i];
             geometry_msgs::msg::TransformStamped t;

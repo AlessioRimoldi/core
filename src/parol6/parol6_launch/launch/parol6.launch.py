@@ -4,6 +4,7 @@ PAROL6 launch file — starts ros2_control with MuJoCo sim or real hardware.
 Usage:
   ros2 launch parol6_launch parol6.launch.py                          # defaults to sim
   ros2 launch parol6_launch parol6.launch.py hardware_interface_type:=real
+  ros2 launch parol6_launch parol6.launch.py hardware_interface_type:=real home_on_activate:=true   # home first
   ros2 launch parol6_launch parol6.launch.py scene_file:=/path/to/scene.yaml
 """
 import os
@@ -33,7 +34,7 @@ def _load_rl_config(description_share: str) -> tuple[str, list[str]]:
     return urdf_path, cfg["actuator_groups"]["arm"]
 
 def _ros2_control_block(joints: list[str], hw_type: str, gains_file: str, mjcf_path: str,
-                        serial_port: str, scene_file_path: str = "") -> str:
+                        serial_port: str, scene_file_path: str = "", home_on_activate: str = "false") -> str:
     """Return the <ros2_control> XML block for the chosen backend."""
     joint_xml = ""
     for j in joints:
@@ -58,6 +59,7 @@ def _ros2_control_block(joints: list[str], hw_type: str, gains_file: str, mjcf_p
     else:
         params += f'      <param name="serial_port">{serial_port}</param>\n'
         params += '      <param name="baudrate">3000000</param>\n'
+        params += f'      <param name="home_on_activate">{home_on_activate}</param>\n'
 
     return f"""
   <ros2_control name="parol6_hardware" type="system">
@@ -210,7 +212,7 @@ def _inject_scene_objects(urdf_text: str, scene_file_path: str) -> str:
 
 def _build_robot_description(urdf_path: str, joints: list[str], hw_type: str, gains_file: str,
                               mjcf_path: str, serial_port: str,
-                              scene_file_path: str = "") -> str:
+                              scene_file_path: str = "", home_on_activate: str = "false") -> str:
     """Read upstream URDF, strip closing </robot>, append ros2_control block."""
     with open(urdf_path) as f:
         urdf_text = f.read()
@@ -226,7 +228,7 @@ def _build_robot_description(urdf_path: str, joints: list[str], hw_type: str, ga
     urdf_text = urdf_text.replace("</robot>", "")
 
     ros2_ctrl = _ros2_control_block(joints, hw_type, gains_file, mjcf_path, serial_port,
-                                     scene_file_path)
+                                     scene_file_path, home_on_activate)
     return urdf_text + "\n" + ros2_ctrl + "\n</robot>\n"
 
 
@@ -236,6 +238,7 @@ def _launch_setup(context):
     hw_type = LaunchConfiguration("hardware_interface_type").perform(context)
     serial_port = LaunchConfiguration("serial_port").perform(context)
     scene_file = LaunchConfiguration("scene_file").perform(context)
+    home_on_activate = LaunchConfiguration("home_on_activate").perform(context)
 
     description_share = get_package_share_directory("parol6_description")
     launch_share = get_package_share_directory("parol6_launch")
@@ -257,7 +260,7 @@ def _launch_setup(context):
     # Build the URDF with ros2_control tags
     robot_description = _build_robot_description(
         urdf_path, joints, hw_type, gains_file, mjcf_path, serial_port,
-        scene_file,
+        scene_file, home_on_activate,
     )
 
     robot_state_publisher = Node(
@@ -344,6 +347,13 @@ def generate_launch_description():
             "serial_port",
             default_value="/dev/ttyACM0",
             description="Serial device path (only used when hardware_interface_type:=real)",
+        ),
+        DeclareLaunchArgument(
+            "home_on_activate",
+            default_value="false",
+            description="Real arm: run the homing sequence (all joints to their limit switches) at activation. "
+                        "Without it, activation fails unless the board reports every joint homed.",
+            choices=["true", "false"],
         ),
         DeclareLaunchArgument(
             "rviz",

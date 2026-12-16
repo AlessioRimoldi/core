@@ -1,6 +1,7 @@
 # PD gains for PAROL6 joints.
 # The hardware interface loads this file and uses the gains for the
-# MuJoCo PD control callback (sim) or feedforward shaping (real).
+# MuJoCo PD control callback (sim). The real arm ignores them: its firmware runs its own position
+# control, and the hardware interface sends only position and velocity targets.
 # Controllers can override per-joint gains via the p_gain/d_gain
 # command interfaces; sending -1 means "use these defaults."
 

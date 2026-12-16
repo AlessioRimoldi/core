@@ -52,6 +52,9 @@ class MujocoBackend : public Backend {
     std::unordered_map<std::string, int> name_to_mj_dof_index_;
 
     absl::Mutex control_mu_;
+    // Guards mj_data_ while mj_step writes it, against the scene TF thread reading body poses.
+    // Lock order: data_mu_, then control_mu_ (the control callback inside mj_step takes it).
+    absl::Mutex data_mu_;
     std::unordered_map<std::string, double> pos_setpoint_;
     std::unordered_map<std::string, double> vel_setpoint_;
     std::unordered_map<std::string, double> tau_feedforward_;

@@ -16,6 +16,7 @@
 #include "hardware_interface/system_interface.hpp"
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
+#include "parol6_hardware_interface/command_limits.hpp"
 
 namespace parol6_hardware_interface {
 
@@ -74,11 +75,12 @@ class Parol6HardwareInterface : public hardware_interface::SystemInterface {
     std::unordered_map<std::string, float> gains_kd_min_;
     std::unordered_map<std::string, float> gains_kd_max_;
 
-    // Per-joint command limits from URDF
-    std::unordered_map<std::string, double> joint_pos_min_;
-    std::unordered_map<std::string, double> joint_pos_max_;
-    std::unordered_map<std::string, double> joint_vel_min_;
-    std::unordered_map<std::string, double> joint_vel_max_;
+    // Per-joint position and velocity limits (joint order): the URDF <limit>s, narrowed by any
+    // <command_interface> min/max. Joints without position limits get +-continuous_limit_rad_.
+    std::vector<JointLimit> limits_;
+    double continuous_limit_rad_{3.1};  // wrist_3 is continuous; its URDF states +-3.1 rad
+
+    // Optional effort limits from <command_interface> min/max
     std::unordered_map<std::string, double> joint_eff_min_;
     std::unordered_map<std::string, double> joint_eff_max_;
 
