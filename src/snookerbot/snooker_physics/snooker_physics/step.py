@@ -72,6 +72,7 @@ from .types import (
     ST_REFINE_CAP,
     ST_ZERO_TIME_CASCADE,
     T_INF,
+    TOL_CONTACT,
     Params,
     Scalar,
     load_params,
@@ -178,6 +179,31 @@ def _exact_gap(
 
 
 @wp.func
+def _on_element(
+    kind: int,
+    k: int,
+    ri: vec2,
+    line_p0: wp.array[vec2],
+    line_p1: wp.array[vec2],
+    arc_c: wp.array[vec2],
+    arc_dir: wp.array[vec2],
+    arc_cos_half: wp.array[Scalar],
+) -> int:
+    """1 if a ball centre at ri touching a cushion segment or jaw arc touches the element itself, not
+    its extension (same tolerances as detect.ball_line_time / ball_arc_time); 1 for other kinds."""
+    if kind == EV_CUSHION_LINE:
+        along = line_p1[k] - line_p0[k]
+        length = wp.length(along)
+        s = wp.dot(ri - line_p0[k], along) / length
+        if s < -Scalar(TOL_CONTACT) or s > length + Scalar(TOL_CONTACT):
+            return 0
+    if kind == EV_CUSHION_ARC:
+        if wp.dot(wp.normalize(ri - arc_c[k]), arc_dir[k]) < arc_cos_half[k] - Scalar(1.0e-12):
+            return 0
+    return 1
+
+
+@wp.func
 def _exact_event_time(
     kind: int,
     k: int,
@@ -210,7 +236,9 @@ def _exact_event_time(
     below NAP_TOL that is the contact; otherwise the exact paths are re-anchored at t_lo, and the
     window shrinks to where the contact is certain (search with the distance narrowed by the
     bound), or else is halved. Not converged after MAX_REFINE rounds: returns the last anchor
-    time, which is no later than the contact.
+    time, which is no later than the contact. For cushion segments and jaw arcs the searches look for
+    the crossing of the whole line or circle; whether the contact lies on the element itself is
+    tested once, at the located contact (a crossing of the widened distance can lie far before it).
     """
     zero = Scalar(0.0)
     t_a = zero
@@ -271,6 +299,13 @@ def _exact_event_time(
                     if wp.abs(t_next - t) <= Scalar(1.0e-16) * (Scalar(1.0) + t):
                         break
                     t = t_next
+                # The searches looked for the crossing of the whole line or circle: is the contact on
+                # the segment or arc itself? If not, there is no contact with it in this window (the
+                # path crosses the line once), as for quadratic paths.
+                if kind == EV_CUSHION_LINE or kind == EV_CUSHION_ARC:
+                    r_c, v_c, w_c = evolve(si, ri, vi, wi, lo, p)
+                    if _on_element(kind, k, r_c, line_p0, line_p1, arc_c, arc_dir, arc_cos_half) == 0:
+                        return Scalar(-1.0), 1
                 return lo, 1
             t_hi = _event_time(
                 kind, k, r_i, v_i, a_i, r_j, v_j, a_j, -s2, -s3, W, p, offset,

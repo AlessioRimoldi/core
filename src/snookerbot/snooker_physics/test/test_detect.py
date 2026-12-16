@@ -128,6 +128,10 @@ def test_cushion_line(device):
         ([1.0, 1.0 - off], [0.3, 0.0], [0.0, 0.0], -1.0),  # running along the cushion
         ([3.0, 1.2], [-1.0, 0.0], [0.0, 0.0], -1.0),  # beyond the line outside the segment: legal
         ([3.0, 1.2], [-1.0, -1.0], [0.0, 0.0], -1.0),  # re-enters the table through the gap
+        ([2.005, 0.0], [0.0, 2.0], [0.0, 0.0], -1.0),  # crosses the line 5 mm beyond the segment end
+        ([1.995, 0.0], [0.0, 2.0], [0.0, 0.0], (1.0 - off) / 2.0),  # 5 mm before the end: a contact
+        ([1.0, 1.0 - off + 1e-3], [0.0, 1.0], [0.0, 0.0], 0.0),  # 1 mm inside and closing: a contact now
+        ([2.01, 1.0 - off + 1e-3], [0.0, 1.0], [0.0, 0.0], -1.0),  # 1 mm inside, but beyond the segment end
     ]
     got = ball_line(device, [c[0] for c in cases], [c[1] for c in cases], [c[2] for c in cases], p0, p1, n, off, 5.0)
     np.testing.assert_allclose(got, [c[3] for c in cases], atol=1e-12)

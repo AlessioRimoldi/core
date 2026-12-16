@@ -74,7 +74,13 @@ class BallParams:
         "lateral end-mass of a normal cue; <= 0 disables squirt. Our short piece on a steel slider is likely heavier",
     )
     mu_tip: float = _p(0.6, T.P_MU_TIP, "literature", "tip-ball friction; miscue above this ratio")
-    max_offset: float = _p(0.5, T.P_MAX_OFFSET, "literature", "largest tip offset as a fraction of R")
+    max_offset: float = _p(
+        0.70,
+        T.P_MAX_OFFSET,
+        "literature, estimate",
+        "largest cue-axis offset as a fraction of R. 0.70 is the 0.5 R contact offset used before 2026-12-15 "
+        "(0.5 (R + r_tip) / R); check whether Alciatore's ~0.5 R miscue rule means the cue axis or the contact",
+    )
     r_tip: float = _p(
         0.0106045,
         T.P_R_TIP,
@@ -97,3 +103,38 @@ class BallParams:
             if f.name == name:
                 return f.metadata["column"]
         raise KeyError(name)
+
+
+def validate(params: np.ndarray) -> None:
+    """Raise ValueError if any row of a (num_envs, NUM_PARAMS) parameter array breaks the models'
+    assumptions (a frozen or never-stopping ball, restitution above 1, a missing tip edge)."""
+    params = np.asarray(params, dtype=np.float64)
+
+    def col(name: str) -> np.ndarray:
+        return params[:, BallParams.column(name)]
+
+    k_nap = col("k_nap")
+    checks = [
+        (~np.isfinite(params).all(axis=1), "every parameter must be finite"),
+        (
+            (k_nap < 0.0) | (k_nap >= 1.0),
+            "k_nap must be in [0, 1): at 1 or above the nap push balances rolling resistance and balls never stop",
+        ),
+        (
+            (k_nap > 0.0) & (col("nap_x") ** 2 + col("nap_y") ** 2 == 0.0),
+            "nap_x, nap_y must not both be 0 while k_nap > 0 (rolling balls would freeze)",
+        ),
+        (
+            np.any([col(n) <= 0.0 for n in ("R", "m", "g", "mu_s", "mu_r", "alpha_sp", "m_cue")], axis=0),
+            "R, m, g, mu_s, mu_r, alpha_sp and m_cue must be positive (a zero friction or decay never stops a ball)",
+        ),
+        (
+            np.any([(col(n) < 0.0) | (col(n) > 1.0) for n in ("e_bb", "e_cushion", "e_tip", "e_mirror")], axis=0),
+            "e_bb, e_cushion, e_tip and e_mirror must be in [0, 1]",
+        ),
+        ((col("sin_theta") < 0.0) | (col("sin_theta") >= 1.0), "sin_theta must be in [0, 1)"),
+        ((col("r_tip") < 0.0) | ((col("r_tip") > 0.0) & (col("d_tip") <= 0.0)), "r_tip must be >= 0, and d_tip > 0 when r_tip > 0"),
+    ]
+    for bad, message in checks:
+        if np.any(bad):
+            raise ValueError(f"{message} (environments {np.flatnonzero(bad)[:8].tolist()})")

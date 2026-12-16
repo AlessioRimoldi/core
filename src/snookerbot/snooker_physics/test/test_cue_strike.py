@@ -88,16 +88,25 @@ def test_miscue_leaves_the_ball_alone(device):
 
 
 def test_tip_edge_hit_is_a_miscue(device):
-    """The dome meets the ball with its edge beyond a contact offset of d_tip/2 * R / r_tip."""
-    nickel, dime = 0.0106045, 0.0089535
-    edge = 0.5 * P.d_tip / nickel  # 0.47 of the ball radius for our 10 mm tip
-    assert 0.46 < edge < 0.48
-    sim = struck(device, params=BallParams(r_tip=nickel), speed=2.0, azimuth=0.0, side=[0.46, 0.48])
+    """The dome meets the ball with its edge beyond a cue-axis offset of d_tip/2 * (R + r_tip) / r_tip."""
+    nickel = 0.0106045
+    edge = 0.5 * P.d_tip * (P.R + nickel) / (nickel * P.R)  # 0.66 of the ball radius for our 10 mm tip
+    assert 0.65 < edge < 0.67
+    sim = struck(device, params=BallParams(r_tip=nickel), speed=2.0, azimuth=0.0, side=[0.65, 0.67])
     assert list(sim.status.numpy() & T.ST_MISCUE != 0) == [False, True]
-    # a dime dome reaches its edge only beyond the 0.5 R miscue limit, a point tip never
-    for r_tip in (dime, 0.0):
-        sim = struck(device, params=BallParams(r_tip=r_tip), speed=2.0, azimuth=0.0, side=[0.5, 0.51])
-        assert list(sim.status.numpy() & T.ST_MISCUE != 0) == [False, True]
+
+
+def test_point_tip_slips_at_the_friction_limit_and_never_beyond_max_offset(device):
+    """Without a dome or end-mass the tip slips where the contact normal is atan(mu_tip) off the cue
+    axis (offset mu / sqrt(1 + mu^2) = 0.51 R), well inside max_offset (the end-mass's sideways give
+    moves it out, to about 0.55 R); with a grippier tip max_offset decides."""
+    slip = P.mu_tip / np.sqrt(1 + P.mu_tip**2)
+    assert 0.51 < slip < 0.52
+    sim = struck(device, params=BallParams(r_tip=0.0, m_end=0.0), speed=2.0, azimuth=0.0, side=[0.51, 0.52])
+    assert list(sim.status.numpy() & T.ST_MISCUE != 0) == [False, True]
+    grippy = BallParams(r_tip=0.0, mu_tip=2.0)
+    sim = struck(device, params=grippy, speed=2.0, azimuth=0.0, side=[grippy.max_offset - 0.01, grippy.max_offset + 0.01])
+    assert list(sim.status.numpy() & T.ST_MISCUE != 0) == [False, True]
 
 
 def test_mask_selects_environments(device):
@@ -164,3 +173,35 @@ def test_strike_clears_the_previous_shots_status_flags(device):
     sim.status.assign(np.array([left_over], dtype=np.int32))
     sim.strike(speed=0.3, azimuth=0.0)
     assert sim.rollout().status[0] == T.ST_AT_REST
+
+
+def test_side_and_height_are_cue_axis_offsets(device):
+    """The tip's dome touches the ball at R / (R + r_tip) of the cue-axis offset (Alciatore TP B-1)."""
+    sim = struck(device, speed=2.0, azimuth=0.0, side=[0.3, 0.0, -0.2], height=[0.0, 0.25, -0.1])
+    contact = sim.contact.numpy()
+    scale = P.R / (P.R + P.r_tip)
+    # azimuth 0: the cue points along +x, "left" is +y, "up" is +z
+    np.testing.assert_allclose(contact[:, 1] / P.R, np.array([0.3, 0.0, -0.2]) * scale, atol=1e-12)
+    np.testing.assert_allclose(contact[:, 2] / P.R, np.array([0.0, 0.25, -0.1]) * scale, atol=1e-12)
+    np.testing.assert_allclose(np.linalg.norm(contact, axis=1), P.R, rtol=1e-12)
+
+
+def test_a_potted_or_absent_cue_ball_is_not_struck(device):
+    on = np.ones(T.NUM_BALLS, dtype=bool)
+    on[T.CUE_BALL] = False
+    sim = BallSim(1, device=device)
+    sim.reset(on_table=on)
+    sim.strike(speed=2.0, azimuth=np.pi / 2)
+    assert sim.status.numpy()[0] & T.ST_NO_CUE_BALL
+    np.testing.assert_array_equal(sim.recoil.numpy()[0], 0.0)
+    result = sim.rollout()
+    assert result.state[0, T.CUE_BALL] == T.ABSENT and result.first_contact[0] == -1
+
+
+def test_the_bed_never_pulls(device):
+    """A level cue below centre with an end-mass would need the bed to pull the ball down: the ball
+    lifts instead (no bed impulse). Pressing down (elevated cue) still gives a positive one."""
+    sim = struck(device, speed=2.0, azimuth=0.0, height=[0.0, -0.2, -0.4], elevation=0.0)
+    assert np.all(sim.bed_impulse.numpy() >= 0.0)
+    sim = struck(device, speed=2.0, azimuth=0.0, elevation=np.radians(10.0))
+    assert sim.bed_impulse.numpy()[0] > 0.0

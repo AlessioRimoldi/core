@@ -44,6 +44,8 @@ ST_ZERO_TIME_CASCADE = 4
 ST_MISCUE = 8
 ST_LOG_OVERFLOW = 16
 ST_REFINE_CAP = 32  # a contact on a nap-curved path did not converge; it was re-checked later instead
+ST_DOUBLE_HIT = 64  # the cue touched the cue ball again within the same shot (a foul); the shot went on
+ST_NO_CUE_BALL = 128  # a strike was asked for, but the cue ball is potted or absent: nothing was struck
 
 # Model selectors
 BB_CLOSED_FORM = 0

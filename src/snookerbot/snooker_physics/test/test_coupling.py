@@ -121,8 +121,8 @@ def test_offset_rig_gives_side_spin_and_draw(device, r_tip):
     k = [i for i, h in enumerate(history) if h[0]][0]
     sim_ref = BallSim(1, params=params, device=device)
     sim_ref.reset(sim.pos.numpy() * 0, np.eye(1, T.NUM_BALLS, dtype=bool)[0])
-    sim_ref.strike(speed=float(history[k][1][0]), azimuth=0.0, side=offset[0], height=offset[1])
-    # same result as striking the ball simulator directly with that speed and offset
+    sim_ref.strike(speed=float(history[k][1][0]), azimuth=0.0, side=0.3, height=-0.2)
+    # same result as striking the ball simulator directly with that speed and cue-axis offset
     hit_state = BallSim(1, params=params, device=device)
     hit_state.reset(sim.pos.numpy() * 0, np.eye(1, T.NUM_BALLS, dtype=bool)[0])
     hit_state.strike_with_cue(tip_vel=sim.tip_vel.numpy(), cue_axis=sim.cue_axis.numpy(), contact=sim.contact.numpy())
@@ -299,3 +299,38 @@ def test_real_time_strike_keeps_the_ball_clock_on_the_robot_clock(device, order)
         if struck:  # float32 body poses limit t* to ~1e-7 s; the bug was a whole substep (2e-3 s)
             assert float(sim.time.numpy()[0]) == pytest.approx(k * dt - t_star, abs=1e-6)
     assert struck
+
+
+def test_a_follow_through_double_hit_keeps_the_shot_and_flags_it(device):
+    """A red 3 cm ahead: the stunned cue ball stops near it and the cue's follow-through touches it
+    again. The shot goes on (first contact still the red) and ST_DOUBLE_HIT marks the foul."""
+    setup = make(device, fast_forward=True)
+    sim, coupling, states = setup[0], setup[2], setup[4]
+    pos = np.zeros((T.NUM_BALLS, 2))
+    pos[1] = [0.0825, 0.0]
+    on_table = np.zeros(T.NUM_BALLS, dtype=bool)
+    on_table[[T.CUE_BALL, 1]] = True
+    sim.reset(pos, on_table)
+    coupling.write_ball_poses(states[0])
+    history = run(*setup, steps=300, push_until=0.2)
+    assert sum(h[0] for h in history) >= 2
+    assert sim.status.numpy()[0] & T.ST_DOUBLE_HIT
+    assert sim.first_contact.numpy()[0] == 1
+    # a new shot attempt re-arms the strike
+    coupling.reset_tip()
+    assert coupling.armed.numpy()[0] == 1
+
+
+def test_reset_tip_drops_a_recoil_not_yet_applied(device):
+    setup = make(device, fast_forward=True)
+    model, coupling, states = setup[1], setup[2], setup[4]
+    for _ in range(300):
+        if run(*setup, steps=1)[0][0]:
+            break
+    assert np.any(coupling.pending.numpy()[0] != 0)
+    coupling.reset_tip()
+    state = model.state()
+    state.body_q.assign(states[0].body_q)
+    state.clear_forces()
+    coupling.apply_recoil(state, DT)
+    np.testing.assert_array_equal(state.body_f.numpy()[coupling.cue_body.numpy()[0]], 0.0)

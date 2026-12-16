@@ -77,10 +77,11 @@ def test_cushion_matches_mathavan(device, ref):
 
 
 def test_cue_strike_matches_for_a_level_elastic_cue(device, ref):
-    """pooltool's strike is elastic, has no end-mass in the impulse and leaves the ball free."""
+    """pooltool's strike is elastic, has no end-mass in the impulse and leaves the ball free. Its
+    offsets are those of a point tip (r_tip = 0), where the cue-axis and contact offsets coincide."""
     n = len(ref["cue_speed"])
     # m_cue as in tools/gen_pooltool_fixtures.py, which made the fixture
-    sim = BallSim(n, params=BallParams(e_tip=1.0, m_end=0.0, k_nap=0.0, m_cue=0.340), device=device)
+    sim = BallSim(n, params=BallParams(e_tip=1.0, m_end=0.0, k_nap=0.0, m_cue=0.340, r_tip=0.0), device=device)
     sim.strike(speed=ref["cue_speed"], azimuth=ref["cue_azimuth"], side=ref["cue_side"], height=ref["cue_height"])
     assert not np.any(sim.status.numpy() & T.ST_MISCUE)
     np.testing.assert_allclose(sim.vel.numpy()[:, T.CUE_BALL], ref["cue_v"], atol=1e-11)

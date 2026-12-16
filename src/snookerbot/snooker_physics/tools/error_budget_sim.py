@@ -106,6 +106,10 @@ class Shooter:
         probe.strike(speed=self.cue_grid, azimuth=0.0)
         self.ball_grid = np.linalg.norm(probe.vel.numpy()[:, 0], axis=1)
         self.shots = 0
+        # Shots still moving after MAX_TIME (only pots before it count), and shots whose event loop
+        # flagged trouble (zero-time cascade, a nap contact that did not converge): reported, not judged.
+        self.unfinished = 0
+        self.flagged = 0
 
     def cue_speed(self, c, o, k):
         """Cue speed for the object ball to arrive at about V_ARRIVE (ghost-line geometry)."""
@@ -137,6 +141,9 @@ class Shooter:
             c, u = self._judge(ball[j][idx], pocket[j][idx])
             clean[j], unknown[j] = c[:m], u[:m]
             self.shots += m
+            st = self.sim.status.numpy()[:m]
+            self.unfinished += int(np.sum((st & T.ST_AT_REST) == 0))
+            self.flagged += int(np.sum((st & (T.ST_ZERO_TIME_CASCADE | T.ST_REFINE_CAP)) != 0))
         return clean, unknown
 
     def _judge(self, ball, pocket):
@@ -636,7 +643,8 @@ def main():
               f"feasible): |difference| / window half-width median {np.median(err):.3f}, p95 "
               f"{np.percentile(err, 95):.3f}; pot rate on the true layout: searched {pot_s.mean():.1%}, "
               f"linearised {pot_l.mean():.1%}")
-    print(f"\n{shooter.shots} simulated shots in {time.time() - t0:.0f} s")
+    print(f"\n{shooter.shots} simulated shots in {time.time() - t0:.0f} s; still moving after {MAX_TIME:.0f} s: "
+          f"{shooter.unfinished}; flagged by the event loop (cascade / refine cap): {shooter.flagged}")
 
 
 if __name__ == "__main__":

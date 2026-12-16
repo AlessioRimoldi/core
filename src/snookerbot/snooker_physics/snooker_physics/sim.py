@@ -19,7 +19,7 @@ import warp as wp
 
 from . import types as T
 from .cue_strike import shot_to_cue, strike
-from .params import BallParams
+from .params import BallParams, validate
 from .step import advance
 from .table import TableSpec, build_geometry, standard_layout
 
@@ -122,9 +122,7 @@ class BallSim:
             params = params.to_array(num_envs)
         if params.shape != (num_envs, T.NUM_PARAMS):
             raise ValueError(f"params must have shape {(num_envs, T.NUM_PARAMS)}, got {params.shape}")
-        k_nap = params[:, T.P_K_NAP]
-        if np.any((k_nap < 0.0) | (k_nap >= 1.0)):
-            raise ValueError("k_nap must be in [0, 1): at 1 or above the nap push balances rolling resistance and balls never stop")
+        validate(params)
         self.params = wp.array(params, dtype=T.Scalar, device=self.device)
         self.geometry = build_geometry(self.table).to_warp(self.device)
 
@@ -158,13 +156,14 @@ class BallSim:
         self.seg_acc = wp.zeros(shape, dtype=T.vec2, device=d)
         self.cache_valid = wp.zeros(num_envs, dtype=int, device=d)
         self.cache_mode = 1
-        self.horizon = 1000  # look-ahead of a ball's event search [s]; see step.py
+        self._horizon = 1000.0  # look-ahead of a ball's event search [s]; see step.py
         # Cue strike inputs and outputs
         self.tip_vel = wp.zeros(num_envs, dtype=T.vec3, device=d)
         self.cue_axis = wp.zeros(num_envs, dtype=T.vec3, device=d)
         self.contact = wp.zeros(num_envs, dtype=T.vec3, device=d)
         self.recoil = wp.zeros(num_envs, dtype=T.vec3, device=d)
         self.bed_impulse = wp.zeros(num_envs, dtype=T.Scalar, device=d)
+        self._armed_all = wp.full(num_envs, 1, dtype=int, device=d)  # BallSim strikes always start a new shot
         self.reset()
 
     # ------------------------------------------------------------------ set-up
@@ -172,11 +171,13 @@ class BallSim:
     def reset(self, positions: np.ndarray | None = None, on_table: np.ndarray | None = None):
         """Place the balls at rest and clear all shot bookkeeping.
 
-        positions: (22, 2) or (num_envs, 22, 2); default is the start-of-frame layout.
+        positions: (22, 2) or (num_envs, 22, 2); default is the start-of-frame layout, built with each
+            environment's own ball radius.
         on_table: boolean (22,) or (num_envs, 22); balls marked False are absent.
         """
         if positions is None:
-            positions = standard_layout(self.table, R=float(self.params.numpy()[0, T.P_R]))
+            radii, which = np.unique(self.params.numpy()[:, T.P_R], return_inverse=True)
+            positions = np.stack([standard_layout(self.table, R=float(r)) for r in radii])[which]
         positions = np.broadcast_to(np.asarray(positions, dtype=np.float64), (self.num_envs, T.NUM_BALLS, 2))
         if on_table is None:
             on_table = np.ones(T.NUM_BALLS, dtype=bool)
@@ -227,8 +228,30 @@ class BallSim:
         )
 
     def invalidate_cache(self):
-        """Call after writing ``pos``, ``vel``, ``omega`` or ``state`` directly: the event cache is rebuilt."""
+        """Call after writing ``pos``, ``vel``, ``omega``, ``state`` or ``params`` directly: the event cache is rebuilt."""
         self.cache_valid.zero_()
+
+    def set_params(self, params: BallParams | np.ndarray):
+        """Replace the parameters of every environment (checked with ``params.validate``)."""
+        if isinstance(params, BallParams):
+            params = params.to_array(self.num_envs)
+        params = np.asarray(params, dtype=np.float64)
+        if params.shape != (self.num_envs, T.NUM_PARAMS):
+            raise ValueError(f"params must have shape {(self.num_envs, T.NUM_PARAMS)}, got {params.shape}")
+        validate(params)
+        self.params.assign(np.ascontiguousarray(params))
+        self.invalidate_cache()
+
+    @property
+    def horizon(self) -> float:
+        """Longest look-ahead of a translating ball's event search [s] (see step.py); must be positive."""
+        return self._horizon
+
+    @horizon.setter
+    def horizon(self, value: float):
+        if not value > 0.0:
+            raise ValueError("horizon must be positive (re-checks at the horizon do not count as events)")
+        self._horizon = float(value)
 
     def _per_env(self, value, dtype=np.float64) -> np.ndarray:
         return np.ascontiguousarray(np.broadcast_to(np.asarray(value, dtype=dtype), (self.num_envs,)))
@@ -254,8 +277,9 @@ class BallSim:
         or a float64 Warp array on the simulator's device.
 
         speed: cue speed at impact [m/s]. azimuth: shot direction [rad], from +x towards +y.
-        elevation: cue elevation [rad]. side, height: tip offset as a fraction of the ball radius
-        (side > 0 is left of the shot direction, height > 0 is above centre).
+        elevation: cue elevation [rad]. side, height: offset of the cue axis from the ball centre,
+        as a fraction of the ball radius (side > 0 is left of the shot direction, height > 0 is
+        above centre); the tip's dome touches the ball at R / (R + r_tip) of it (cue_strike.py).
         Starts a new shot in the struck environments: clears their event log and shot summary.
         """
         d = self.device
@@ -268,7 +292,7 @@ class BallSim:
         )
         self.strike_with_cue(mask=mask)
 
-    def strike_with_cue(self, tip_vel=None, cue_axis=None, contact=None, mask=None):
+    def strike_with_cue(self, tip_vel=None, cue_axis=None, contact=None, mask=None, armed=None):
         """Strike the cue ball with a cue state taken from a robot simulation.
 
         tip_vel: (num_envs, 3) tip velocity. cue_axis: (num_envs, 3) unit vector from butt to tip.
@@ -276,6 +300,8 @@ class BallSim:
         Omitted arguments keep the values already stored in ``self.tip_vel`` etc.
         mask: environments to strike (default all); a Warp int array on the device keeps the call
         free of host transfers.
+        armed: Warp int array; where it is 0 the strike is a second contact within the running shot
+        (ST_DOUBLE_HIT, the shot's bookkeeping stays). Default: every strike starts a new shot.
         After the call ``self.recoil`` holds the impulse to apply to the cue.
         """
         for name, value in (("tip_vel", tip_vel), ("cue_axis", cue_axis), ("contact", contact)):
@@ -288,6 +314,7 @@ class BallSim:
             dim=self.num_envs,
             inputs=[
                 mask,
+                self._armed_all if armed is None else armed,
                 self.tip_vel,
                 self.cue_axis,
                 self.contact,

@@ -113,6 +113,8 @@ def random_scenarios(n, seed):
     curving ball 2; slow enough that the paths bend visibly and often end near cushions or pockets."""
     rng = np.random.default_rng(seed)
     half = np.array([GEO.line_p0[:, 0].max(), GEO.line_p0[:, 1].max()]) - 2 * P.R
+    # Every ball must start clear of the cushions (a ball centre comes within R cos(theta) of a nose).
+    clear = np.array([TableSpec().width, TableSpec().length]) / 2 - P.R * np.sqrt(1 - P.sin_theta**2) - 1e-3
     out = []
     while len(out) < n:
         pos = np.zeros((T.NUM_BALLS, 2))
@@ -131,7 +133,7 @@ def random_scenarios(n, seed):
             heading = rng.uniform(0, 2 * np.pi)
             vel[2] = rng.uniform(0.15, 1.0) * np.array([np.cos(heading), np.sin(heading)])
         d = np.linalg.norm(pos[on][:, None] - pos[on][None], axis=-1) + 9 * np.eye(on.sum())
-        if d.min() < 2 * P.R + 1e-3 or np.any(np.abs(pos[on]) > half + P.R):
+        if d.min() < 2 * P.R + 1e-3 or np.any(np.abs(pos[on]) > np.minimum(half + P.R, clear)):
             continue
         out.append((pos, vel, on))
     return out
@@ -271,3 +273,40 @@ def test_nap_results_are_deterministic(device):
 def test_k_nap_must_stay_below_one():
     with pytest.raises(ValueError, match="k_nap"):
         BallSim(1, params=BallParams(k_nap=1.0))
+
+
+def test_balls_rolling_along_a_side_cushion_past_a_middle_pocket_stay_on_the_table(device):
+    """Nearly parallel to the rail (0-0.5 degrees), from beside the middle pocket onto the next
+    section: the widened nap search must not drop the contact (0.7 % went through the cushion)."""
+    n = 1000
+    rng = np.random.default_rng(9)
+    side, sign = rng.choice([-1.0, 1.0], n), rng.choice([-1.0, 1.0], n)
+    offset = P.R * np.sqrt(1 - P.sin_theta**2)
+    alpha = np.radians(rng.uniform(0.0, 0.5, n))
+    speed = rng.uniform(0.2, 2.0, n)
+    pos = np.zeros((n, T.NUM_BALLS, 2))
+    pos[:, 0, 0] = side * (TableSpec().width / 2 - offset - rng.uniform(0.0, 3e-3, n))
+    pos[:, 0, 1] = -sign * rng.uniform(0.15, 0.6, n)
+    on = np.eye(1, T.NUM_BALLS, dtype=bool)[0]
+    sim = BallSim(n, params=P, device=device)
+    sim.reset(pos, on)
+    v = np.zeros((n, T.NUM_BALLS, 2))
+    v[:, 0] = np.stack([side * np.sin(alpha), sign * np.cos(alpha)], -1) * speed[:, None]
+    w = np.zeros((n, T.NUM_BALLS, 3))
+    w[:, 0, 0], w[:, 0, 1] = -v[:, 0, 1] / P.R, v[:, 0, 0] / P.R
+    st = sim.state.numpy().copy()
+    st[:, 0] = T.ROLLING
+    sim.vel.assign(v)
+    sim.omega.assign(w)
+    sim.state.assign(st)
+    sim.invalidate_cache()
+    limit = TableSpec().width / 2 - offset + 1e-7
+    for _ in range(1500):
+        sim.advance(0.02)
+        p = sim.pos.numpy()[:, 0]
+        # beside a straight rail section, away from the pocket mouths (where a ball may drift in)
+        beside_rail = (sim.state.numpy()[:, 0] < T.POCKETED) & (np.abs(p[:, 1]) > 0.2) & (np.abs(p[:, 1]) < 1.6)
+        x = np.where(beside_rail, np.abs(p[:, 0]), 0.0)
+        assert np.all(x <= limit), [(i, p[i].tolist()) for i in np.flatnonzero(x > limit)[:5]]
+        if np.all(sim.status.numpy() & T.ST_AT_REST):
+            break
