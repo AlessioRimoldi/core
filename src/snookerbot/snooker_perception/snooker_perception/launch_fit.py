@@ -3,15 +3,17 @@
 The unknowns are the strike time t0 and the strike (cue speed, azimuth, side, height; the elevation is
 the robot's, known). A candidate is played with snooker_physics BallSim, which moves every ball exactly
 (closed form between events) to each observation time, so the prediction has no time-step error.
-Levenberg-Marquardt on covariance-weighted residuals with a Huber loss; the Jacobian is central
-differences, all candidates in one batch of 2 * 5 + 1 environments (CPU). The physics parameters are
-taken as known, so the fit measures what the cameras allow, not model error.
+Levenberg-Marquardt on covariance-weighted residuals with a Huber loss (and an optional prior, e.g.
+the commanded side and height); the Jacobian is central differences, all candidates in one batch of
+2 * 5 + 1 environments (CPU). side and height are cue-axis offsets / R, as in BallSim.strike. The
+physics parameters are taken as known, so the fit measures what the cameras allow, not model error.
 """
 
 from dataclasses import dataclass
 
 import numpy as np
 
+from snooker_physics import types as T
 from snooker_physics.sim import BallSim
 
 NAMES = ("t0", "speed", "azimuth", "side", "height")
@@ -55,6 +57,8 @@ def predict(positions, on_table, elevation: float, thetas: np.ndarray, times: np
         if budget.max() > 0:
             sim.budget.assign(budget)
             sim.advance()
+            while np.any(sim.status.numpy() & T.ST_EVENT_CAP):  # more events than one launch takes
+                sim.launch()
             now = np.where(struck, np.maximum(tau, now), now)
         pos = sim.pos.numpy()
         out[:, i] = pos[:, balls[i]]
@@ -70,11 +74,27 @@ def _groups(sorted_t: np.ndarray):
             start = k
 
 
+def _huber_cost(r: np.ndarray, k: float) -> float:
+    """Huber loss of whitened residuals: r^2 inside k, 2 k |r| - k^2 outside (same slope at k)."""
+    a = np.abs(r)
+    return float(np.where(a <= k, a * a, 2 * k * a - k * k).sum())
+
+
 def fit_launch(positions, on_table, elevation: float, obs: Observation, theta0, huber: float = 3.0,
-               iters: int = 25, tol: float = 1e-6) -> LaunchFit:
-    """Least-squares launch state from observations; positions/on_table are the layout before the shot."""
+               iters: int = 40, prior=None) -> LaunchFit:
+    """Least-squares launch state from observations; positions/on_table are the layout before the shot.
+
+    prior: optional (mean (5,), sigma (5,)) Gaussian prior on theta, e.g. the side and height the robot
+    commanded (cue-axis offsets / R); entries with an infinite sigma are free. On a straight track side
+    (through squirt) and azimuth trade off, so without a prior on side the fit can stop anywhere along
+    that valley. The fit stops once every step is below 0.1 of its formal sigma."""
     L = np.linalg.cholesky(np.linalg.inv(obs.cov))  # whitening: r_w = L^T (pred - xy)
     theta, lam = np.asarray(theta0, float).copy(), 1e-3
+    if prior is not None:
+        mu = np.asarray(prior[0], float)
+        pw = np.where(np.isfinite(np.asarray(prior[1], float)), 1.0 / np.asarray(prior[1], float), 0.0)
+    else:
+        mu, pw = np.zeros(5), np.zeros(5)
 
     def candidates(th):
         h = STEPS * np.where(np.arange(5) == 1, th[1], 1.0)
@@ -92,35 +112,41 @@ def fit_launch(positions, on_table, elevation: float, obs: Observation, theta0, 
         w = np.where(a <= huber, 1.0, huber / np.maximum(a, 1e-12))  # Huber weights (IRLS)
         return r, w
 
-    cost_prev, it = np.inf, 0
-    for it in range(1, iters + 1):  # noqa: B007 -- it is returned as the iteration count
-        cand, h = candidates(theta)
+    def cost(r, th):  # the objective the IRLS steps descend: Huber on the data plus the prior
+        return _huber_cost(r, huber) + float(np.sum(((th - mu) * pw) ** 2))
+
+    def system(th):
+        cand, h = candidates(th)
         pred = predict(positions, on_table, elevation, cand, obs.t, obs.ball)
         r, w = residuals(pred[0])
         J = np.stack([(np.einsum("nji,nj->ni", L, pred[1 + 2 * k] - pred[2 + 2 * k]) / (2 * h[k])).ravel()
                       for k in range(5)], 1)
         sw = np.sqrt(w).ravel()
-        Jw, rw = J * sw[:, None], r.ravel() * sw
-        cost = float(rw @ rw)
+        Jw = np.vstack([J * sw[:, None], np.diag(pw)])
+        rw = np.concatenate([r.ravel() * sw, (th - mu) * pw])
+        return r, J, Jw, rw
+
+    it = 0
+    for it in range(1, iters + 1):  # noqa: B007 -- it is returned as the iteration count
+        r, _, Jw, rw = system(theta)
+        c0 = cost(r, theta)
         A, g = Jw.T @ Jw, Jw.T @ rw
         while True:
             step = -np.linalg.solve(A + lam * np.diag(np.diag(A) + 1e-12), g)
             trial = theta + step
-            rt, wt = residuals(predict(positions, on_table, elevation, trial[None], obs.t, obs.ball)[0])
-            cost_t = float(((rt * np.sqrt(wt)) ** 2).sum())
-            if cost_t < cost or lam > 1e8:
+            rt, _ = residuals(predict(positions, on_table, elevation, trial[None], obs.t, obs.ball)[0])
+            ct = cost(rt, trial)
+            if ct < c0 or lam > 1e8:
                 break
             lam *= 10
-        if cost_t < cost:
-            theta, lam = trial, max(lam / 10, 1e-7)
-        if abs(cost_prev - min(cost, cost_t)) < tol * max(cost, 1.0) or np.all(np.abs(step) < 1e-3 * h):
+        if ct >= c0:
+            break  # no step lowers the cost: a minimum (to the finite-difference accuracy)
+        theta, lam = trial, max(lam / 10, 1e-7)
+        sigma = np.sqrt(np.maximum(np.diag(np.linalg.pinv(A)), 0.0))
+        if np.all(np.abs(step) < 0.1 * sigma):
             break
-        cost_prev = min(cost, cost_t)
-    cand, h = candidates(theta)
-    pred = predict(positions, on_table, elevation, cand, obs.t, obs.ball)
-    r, w = residuals(pred[0])
-    J = np.stack([(np.einsum("nji,nj->ni", L, pred[1 + 2 * k] - pred[2 + 2 * k]) / (2 * h[k])).ravel() for k in range(5)], 1)
-    cov = np.linalg.pinv(J.T @ J)
+    r, J, Jw, _ = system(theta)
+    cov = np.linalg.pinv(Jw.T @ Jw)
     dof = max(r.size - 5, 1)
     return LaunchFit(theta, cov, float((r**2).sum() / dof), it, len(obs.t))
 
@@ -134,7 +160,7 @@ def rest_positions(positions, on_table, elevation: float, theta: np.ndarray) -> 
 
 
 def fit_shot(positions, on_table, elevation: float, obs: Observation, theta0, cue: int = 0,
-             extend=(0.1, 0.25, 0.5)) -> LaunchFit:
+             extend=(0.1, 0.25, 0.5), prior=None) -> LaunchFit:
     """fit_launch by continuation: first the cue ball alone before any other ball has moved (a smooth
     problem that pins t0, speed and direction), then all balls up to the first contact plus each of
     `extend` seconds, then everything. Collisions make the full problem multimodal a few ms or per cent
@@ -145,5 +171,5 @@ def fit_shot(positions, on_table, elevation: float, obs: Observation, theta0, cu
     for keep in windows:
         if keep.sum() >= 10 and keep.sum() < len(obs.t):
             sub = Observation(obs.t[keep], obs.ball[keep], obs.xy[keep], obs.cov[keep])
-            theta0 = fit_launch(positions, on_table, elevation, sub, theta0).theta
-    return fit_launch(positions, on_table, elevation, obs, theta0)
+            theta0 = fit_launch(positions, on_table, elevation, sub, theta0, prior=prior).theta
+    return fit_launch(positions, on_table, elevation, obs, theta0, prior=prior)

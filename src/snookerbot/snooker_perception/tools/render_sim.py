@@ -332,17 +332,17 @@ def save_view(path: Path, cam: CameraModel, hdr: np.ndarray, Rwc, c, balls_xy, l
     rois = {f"roi_{i}": hdr[y : y + h, x : x + w].astype(np.float16) for i, (x, y, w, h) in enumerate(boxes)}
     np.savez(path, low=low.astype(np.float16), roi_box=np.array(boxes, int).reshape(-1, 4), Rwc=Rwc, c=c,
              balls_xy=balls_xy, labels=np.array(labels), sensor=cam.sensor.name, lens=cam.lens.name,
-             f_number=cam.f_number, R=R, **rois, **(extra or {}))
+             f_number=cam.f_number, K=cam.K, dist=cam.dist, edges_full_res=edges is not None, R=R, **rois,
+             **(extra or {}))
 
 
-def aiming_scenes(rng, n_rep: int):
+def aiming_scenes(rng, n_rep: int, cam: CameraModel):
     """Camera on the cue axis behind the cue ball; one object ball of each colour (and a second red)
-    spread ahead, in view and not overlapping in the image."""
+    spread ahead, in view (of ``cam``, the camera rendered with) and not overlapping in the image."""
     from snooker_physics.table import TableSpec
 
     spec = TableSpec()
     hw, hl = spec.width / 2, spec.length / 2
-    cam = CameraModel.from_catalogue("imx540_colour", "kowa_lm8fc24m", 8.0)  # for the in-view test only
     scenes = []
     colours = ["red", "yellow", "green", "brown", "blue", "pink", "black", "red"]
 
@@ -440,7 +440,7 @@ def overhead_scenes(n_layouts: int, h: float, seed: int = 7, baseline: float = 0
     return scenes
 
 
-def aimed_scenes(rng, n_rep: int):
+def aimed_scenes(rng, n_rep: int, cam: CameraModel):
     """The cue pointed at the ghost ball: the camera on the cue axis behind the cue ball, one target ball
     at 0.3-2.5 m whose centre is within y in [-2R, 2R] of the cue axis (2R sin(cut)), the other colours
     elsewhere. The target is kept clear of the cue ball in the image."""
@@ -448,7 +448,6 @@ def aimed_scenes(rng, n_rep: int):
 
     spec = TableSpec()
     hw, hl = spec.width / 2, spec.length / 2
-    cam = CameraModel.from_catalogue("imx540_colour", "kowa_lm8fc24m", 8.0)  # for the in-view test only
     colours = ["red", "yellow", "green", "brown", "blue", "pink", "black"]
 
     def image_disc(Rwc, c, p):
@@ -505,12 +504,12 @@ AIM_STATION_OFFSETS = [  # extra viewpoints of an aiming station, in the aiming 
     (0.0, 0.0, 0.0), (0.15, 0.0, 0.0), (-0.15, 0.0, 0.0), (0.0, -0.15, 0.0), (0.1, -0.1, 0.0), (-0.1, -0.1, 0.0)]
 
 
-def aim_station_scenes(rng, n_rep: int):
+def aim_station_scenes(rng, n_rep: int, cam: CameraModel):
     """Aimed layouts (aimed_scenes) seen from an aiming station: view 0 is the aiming pose on the cue axis;
     the arm moves the camera to the other offsets (base still) and looks between the cue ball and the
     target. Arm reach is not checked."""
     out = []
-    for s in aimed_scenes(rng, n_rep):
+    for s in aimed_scenes(rng, n_rep, cam):
         Rwc0, c0 = s["Rwc"], s["c"]
         cue, tgt = s["xy"][0], s["xy"][int(s["target"])]
         mid = np.array([*(0.5 * (cue + tgt)), R])
@@ -624,7 +623,8 @@ def run_moving(sim, args, cam: CameraModel):
     roi_cam = tile_camera(cam, args.roi_tile, 4, "/World/RoiCam")  # sensors must exist before reset
     build_room()
     args.out.mkdir(parents=True, exist_ok=True)
-    place_tags(args.out)
+    if not args.no_tags:
+        place_tags(args.out)
     sim.reset()
     for _ in range(30):
         sim.step()
@@ -771,11 +771,16 @@ def main():
     p.add_argument("--implicit", action="store_true", help="check: use UsdGeom.Sphere instead of the mesh balls")
     p.add_argument("--reps", type=int, default=3, help="aiming: layouts per (cue distance, elevation)")
     p.add_argument("--limit", type=int, default=0, help="render only the first N scenes (0: all)")
-    p.add_argument("--seed", type=int, default=3)
+    p.add_argument("--seed", type=int, default=None,
+                   help="scene seed (default: 3 for aiming, aimed and aim_station; 7, the error budget's, for the "
+                        "planning and overhead layouts)")
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--preview", action="store_true", help="save a PNG of every view")
     args = p.parse_args()
     cam = CameraModel.from_catalogue(args.sensor, args.lens, args.f_number)
+
+    def seed(default: int) -> int:
+        return default if args.seed is None else args.seed
     print(cam.summary())
 
     from isaaclab.app.sim_launcher import launch_simulation
@@ -789,20 +794,20 @@ def main():
         if args.mode == "check":
             run_check(sim, args, cam)
         elif args.mode == "aiming":
-            scenes = [calibration_scene(), *aiming_scenes(np.random.default_rng(args.seed), args.reps)]
+            scenes = [calibration_scene(), *aiming_scenes(np.random.default_rng(seed(3)), args.reps, cam)]
             run_scenes(sim, args, cam, scenes[: args.limit] if args.limit else scenes)
         elif args.mode == "aim_station":
-            scenes = [calibration_scene(), *aim_station_scenes(np.random.default_rng(args.seed), args.reps)]
+            scenes = [calibration_scene(), *aim_station_scenes(np.random.default_rng(seed(3)), args.reps, cam)]
             run_scenes(sim, args, cam, scenes[: args.limit] if args.limit else scenes, tags=not args.no_tags)
         elif args.mode == "aimed":
-            scenes = [calibration_scene(), *aimed_scenes(np.random.default_rng(args.seed), args.reps)]
-            run_scenes(sim, args, cam, scenes[: args.limit] if args.limit else scenes, tags=True)
+            scenes = [calibration_scene(), *aimed_scenes(np.random.default_rng(seed(3)), args.reps, cam)]
+            run_scenes(sim, args, cam, scenes[: args.limit] if args.limit else scenes, tags=not args.no_tags)
         elif args.mode == "planning":
-            scenes = [calibration_scene(), *planning_scenes(args.layouts, args.height or 0.5, args.stations)]
-            run_scenes(sim, args, cam, scenes[: args.limit] if args.limit else scenes, tags=True)
+            scenes = [calibration_scene(), *planning_scenes(args.layouts, args.height or 0.5, args.stations, seed(7))]
+            run_scenes(sim, args, cam, scenes[: args.limit] if args.limit else scenes, tags=not args.no_tags)
         elif args.mode == "overhead":
             h = args.height or 1.80
-            scenes = [calibration_scene(overhead_pose(-GT_Y, h)), *overhead_scenes(args.layouts, h, baseline=args.baseline)]
+            scenes = [calibration_scene(overhead_pose(-GT_Y, h)), *overhead_scenes(args.layouts, h, seed(7), args.baseline)]
             run_scenes(sim, args, cam, scenes[: args.limit] if args.limit else scenes, tags=not args.no_tags)
         elif args.mode == "moving":
             run_moving(sim, args, cam)

@@ -70,3 +70,20 @@ def test_centre_from_an_analytic_image_is_unbiased(sensor, bands, partial):
         fit = fit_centre(raw, cam, uv + [1.5, -1.0], r * 1.05, bands, down)
         errs.append(np.linalg.norm(fit.uv - uv))
     assert max(errs) < 0.02, errs
+
+
+def test_mono_sensor_counts_each_edge_point_once():
+    """A mono sensor's three "bands" are one plane: asking for all three must not triple the points
+    (the angular sigma downstream scales with 1 / sqrt(points))."""
+    cam = CameraModel.from_catalogue("imx540_mono", "kowa_lm8fc24m", 8.0)
+    C = np.array([0.45, -0.25, 0.9])
+    uv = cam.project_camera(C[None])[0]
+    r = cam.f_px * R / np.linalg.norm(C)
+    x0, y0, w, h = sphere_box(cam, C, R, 0.6 * r)
+    tile = sphere_image(cam, C[None], R, [0.9, 0.15, 0.1], [0.05, 0.35, 0.1], (x0, y0, w, h), ss=6)
+    full = np.zeros((cam.height, cam.width, 3))
+    full[y0 : y0 + h, x0 : x0 + w] = tile
+    raw = expose(cam, full, 5000.0, None)
+    one = fit_centre(raw, cam, uv + [1.5, -1.0], r * 1.05, [("g", 1)])
+    three = fit_centre(raw, cam, uv + [1.5, -1.0], r * 1.05, [("r", 1), ("g", 1), ("b", 1)])
+    assert one.n_points == three.n_points

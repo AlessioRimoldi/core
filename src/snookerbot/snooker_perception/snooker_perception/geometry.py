@@ -45,6 +45,8 @@ def look_at(c, p) -> tuple[np.ndarray, np.ndarray]:
     c, p = np.asarray(c, float), np.asarray(p, float)
     z = (p - c) / np.linalg.norm(p - c)
     x = np.cross(z, [0, 0, 1.0])
+    if np.linalg.norm(x) < 1e-9:
+        raise ValueError("look_at: the view direction is vertical, so the image's x axis is undefined")
     x /= np.linalg.norm(x)
     return np.stack([x, np.cross(z, x), z]), c
 

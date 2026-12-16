@@ -363,10 +363,17 @@ def _pose_sigmas(A: np.ndarray, rvec, tvec, scale: float) -> tuple[float, float]
         R = cv2.Rodrigues(x[:3, None])[0]
         return -R.T @ x[3:]
 
+    R0 = cv2.Rodrigues(rvec)[0]
+
+    def turn(x):  # rotation vector of the (small) change from R0: a true angle, whatever R0 is
+        d = R0.T @ cv2.Rodrigues(x[:3, None])[0]  # skew part (cv2.Rodrigues rounds angles below 1e-5 to 0)
+        return 0.5 * np.array([d[2, 1] - d[1, 2], d[0, 2] - d[2, 0], d[1, 0] - d[0, 1]])
+
     x0 = np.r_[rvec.ravel(), tvec.ravel()]
     Jc = np.stack([(centre(x0 + h) - centre(x0 - h)) / 2e-6 for h in np.eye(6) * 1e-6], 1)
+    Jr = np.stack([(turn(x0 + h) - turn(x0 - h)) / 2e-6 for h in np.eye(6) * 1e-6], 1)
     s_c = np.sqrt(max(np.linalg.eigvalsh(Jc @ cov @ Jc.T).max(), 0)) * 1e3
-    s_r = np.degrees(np.sqrt(max(np.linalg.eigvalsh(cov[:3, :3]).max(), 0)))
+    s_r = np.degrees(np.sqrt(max(np.linalg.eigvalsh(Jr @ cov @ Jr.T).max(), 0)))
     return float(s_c), float(s_r)
 
 
@@ -375,7 +382,8 @@ def localise(cam: CameraModel, grey: np.ndarray, edges: TableEdges | None, occlu
              max_points: int = 4000, rng=None, min_support: float = 0.4, max_sigma_pos_mm: float = 2.0,
              max_sigma_rot_deg: float = 0.03) -> Result:
     """Pose from the table edges (and tag corners, if given) starting at (Rwc0, c0). grey: full-resolution
-    linear grey image. With edges None, only the tags are used (refining from the start pose)."""
+    linear grey image. With edges None, only the tags are used (refining from the start pose); the
+    result is ok only with the corners of two tags or more."""
     rng = rng or np.random.default_rng(0)
     low = scaled_camera(cam, 4)
     grey_low = cv2.resize(grey, (low.width, low.height), interpolation=cv2.INTER_AREA)
@@ -392,9 +400,11 @@ def localise(cam: CameraModel, grey: np.ndarray, edges: TableEdges | None, occlu
             idx = np.sort(rng.choice(idx, max_points, replace=False))
         return idx
 
-    if edges is None:
+    if edges is None:  # tags only: needs the corners of two tags or more (6 unknowns)
         R, cc, _, rms = refine(cam, grey, None, None, Rwc, c, [0], tags=tags, iters=10)
-        return Result(R, cc, True, 0, rms, info)
+        info["sigma_pos_mm"], info["sigma_rot_deg"] = refine.last_cov
+        n_corners = 0 if tags is None else len(tags[0])
+        return Result(R, cc, bool(n_corners >= 8 and np.isfinite(rms)), 0, rms, info)
     idx = visible_points(Rwc, c)
     info["visible"] = len(idx)
     if len(idx) < 50:
