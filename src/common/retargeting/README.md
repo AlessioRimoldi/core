@@ -8,11 +8,20 @@ the interaction-mesh Laplacian is the measurement model; contact anchors and kin
 
 ## Development
 
+The package lives in the core monorepo at `src/common/retargeting/`, with its own pixi workspace, lock file and dev
+container, separate from core's Isaac Lab environment. Run the commands below from this directory.
+
 ```bash
 pixi install            # dev environment (Python 3.12, the package in editable mode with all extras)
 pixi run test
 pixi run lint
 pixi run mhe-retarget --help
+```
+
+Docker (dev container with the same env, MLflow on port 5001, and the OmniRetarget baseline):
+
+```bash
+./docker.sh build && ./docker.sh start && ./docker.sh enter
 ```
 
 Data and baselines are not in git:
