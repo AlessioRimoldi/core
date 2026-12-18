@@ -4,7 +4,7 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
 
 **Goal:** an open-source package that retargets human motion (mocap or monocular video) to humanoids, using the constrained moving-horizon estimator (MHE) in `res/formulation.md`. Around it, a data engine runs it over thousands of internet videos, on a local GPU workstation and on ETH Euler (SLURM).
 
-**Priority:** M0 → M1 → M2 → M3 → M4 is the paper path. M5 and M6 can start once the measurement format (M2.1) is frozen. M4.3 needs M5.1. M8 comes after the paper.
+**Priority:** M0 → M1 → M2 → M3 → M4 is the paper path. M5 and M6 can start once the measurement format (M2.1) is frozen. M4.4 needs M5.1. M8 comes after the paper.
 
 **Notes:**
 
@@ -174,7 +174,13 @@ Only what M2–M4 need. The data-engine parts come in M6.
 
 ## M3 — MHE retargeter (`src/mhe_retarget/mhe/`)
 
-It follows `res/formulation.md`. The G1 (29 DoF) comes first.
+It follows `res/formulation.md` (two layers since 2026-12-18): a human layer in SMPL, measured from video, and a robot layer, coupled by the interaction-mesh Laplacian. The G1 (29 DoF) comes first.
+
+Order:
+- A0: the single layer (items 1–7).
+- A1: add the human layer (item 8).
+- A2: Newton–Euler dynamics on the robot (item 9).
+- Then the estimator theory (item 10).
 
 1. [ ] **Solver check first:** Pinocchio + CasADi + IPOPT. This is HOI-Retarget's stack: exact derivatives, sparse, hard constraints.
    - Checked 2026-12-16: the PyPI `pin` wheel (Pinocchio 4.1.0) does **not** ship `pinocchio.casadi`; only conda-forge's build has it. The PyPI package therefore needs our own CasADi forward kinematics from the URDF (a tree of revolute joints).
@@ -185,11 +191,12 @@ It follows `res/formulation.md`. The G1 (29 DoF) comes first.
    - the keypoint map, from human joint to robot link plus an offset (start from holosoma's `joints_mapping` in `config_types/data_type.py`);
    - collision capsules (start from `models/g1/g1_29dof_spherehand.urdf`);
    - limits.
-3. [ ] **Measurement model.**
-   - Build an interaction mesh per frame by Delaunay on the source points, reusing `create_interaction_mesh` and `calculate_laplacian_matrix` from holosoma `src/utils.py`.
-   - The Laplacian is linear in the points, so $h(q) = L_t P(q_t)$ is nonlinear only through FK.
-   - Robust loss $\rho$: Huber or pseudo-Huber.
-4. [ ] **Process model:** constant acceleration with jerk noise $Q_t$; the base integrates on SE(3).
+3. [ ] **Coupling (interaction mesh).**
+   - Build an interaction mesh per frame by Delaunay on the measured points plus the object/scene samples, fixed during a solve. Reuse `create_interaction_mesh` and `calculate_laplacian_matrix` from holosoma `src/utils.py`.
+   - The Laplacian is linear in the points, so the coupling is nonlinear only through FK.
+   - Its residual is weighted by the embodiment-mismatch covariance $E_i$ (calibrated in M4.2).
+   - In A0 it is also the measurement, with a robust loss $\rho$ (Huber or pseudo-Huber).
+4. [ ] **Robot process model:** minimum jerk (constant acceleration with jerk noise $Q^r_t$); the base integrates on SE(3).
    - → verify: with no measurements, the smoother returns a constant-acceleration trajectory.
 5. [ ] **Constraints:**
    - joint and velocity limits;
@@ -198,29 +205,66 @@ It follows `res/formulation.md`. The G1 (29 DoF) comes first.
    - contact anchors:
      - segments come from proximity, as in holosoma `detect_demo_contact`;
      - the anchor is the segment mean in the object frame, as in HOI-Retarget.
-6. [ ] **Full-information smoother** (H = T) first. It is the simplest case and the reference for the windowed solver.
+6. [ ] **A0, full-information smoother** (H = T) first. It is the single layer: the Laplacian of the measured points with covariance $E$, i.e. the two-layer problem with $R \to 0$. It is the simplest case and the reference for the windowed solver.
    - → verify: on 20 OMOMO clips it beats the baseline on penetration and contact gap, with no infeasible clip.
 7. [ ] **Windowed MHE:** window H, stride s, warm start, and an arrival cost. Use a fixed P first, then the reduced Hessian.
    - → verify: with a large H the output matches the smoother, and with P → 0 it reproduces HOI-Retarget's pinning.
-8. [ ] **Tests:** FK, Laplacian, process model, and a 30-frame solve (CPU, under 1 min in CI).
+8. [ ] **A1, human layer in SMPL.**
+   - State: root pose and joint rotations of the SMPL body. Hands are dropped, since the G1 has no fingers. The shape β is fixed per sequence.
+   - Keypoints: $z_t = J(\theta_t, \beta)$, by SMPL forward kinematics in CasADi.
+   - Process: minimum jerk on the manifold ($Q^h_t$).
+   - Video term: $y = J(\theta, \beta) + \nu$ with covariance $R_{t,i}$. The Huber loss moves to this term; the coupling stays quadratic.
+   - Data:
+     - The InterMimic OMOMO `.pt` stores 52 SMPL-H joint positions (columns 162–318, `load_intermimic_data`).
+     - Check whether columns 0–162 hold the SMPL-H pose. If not, fit SMPL to the joints (β from the original OMOMO release).
+   - Licence: the SMPL model files are non-commercial and can't be redistributed. Users download them, they are never shipped, and without them the package runs A0 only.
+   - [ ] **(user)** The SMPL-H model files (also needed for M4.4).
+   - → verify:
+     - with $R \to 0$ it reproduces A0 on 20 OMOMO clips;
+     - without the robot layer it is a minimum-jerk smoother of $y$;
+     - our SMPL FK matches the `smplx` package.
+9. [ ] **A2, Newton–Euler robot (ablation).**
+   - State $(q, v)$; inputs: joint torques and contact forces at the active contacts.
+   - The floating-base rows are unactuated.
+   - Constraints: friction cones, torque limits, zero force off contact. Cost: effort $\|\tau\|^2_{Q_\tau^{-1}}$ instead of jerk.
+   - Needs the G1 mass properties (URDF) and the contact schedule from item 5.
+   - The rigid-body dynamics (RNEA) must be written in CasADi too, because the PyPI `pin` has no CasADi bindings (item 1).
+   - → verify: MuJoCo inverse dynamics (`mj_inverse`) on the estimate gives the same torques and a zero residual floating-base wrench.
+10. [ ] **Estimator properties (theory)**, once the process and measurement models are fixed:
+    - Check that the joint human–robot system is i-IOSS (incremental input/output-to-state stable). For the linear minimum-jerk parts this reduces to detectability.
+    - List the unobservable modes and how each is handled. Expected:
+      - **The Laplacian's null space.** A common translation of all points doesn't change the Laplacian. So the robot's global position is observable only through fixed scene points in the mesh (ground samples, the object) or through stance and anchor constraints.
+      - **Robot joints that move no mapped keypoint** (e.g. a wrist roll) are unobservable. Minimum jerk is only marginally stable (a triple integrator), so they aren't detectable either and drift across windows. Fix: a weak posture prior (like OmniRetarget's nominal-tracking term) or a mean-reverting process model.
+      - **Long occlusions** ($R \to \infty$): the same drift for the hidden joints. The SMPL tree couples them to their visible parents, which helps.
+      - **Bias states, if added** (open decision): scale is observable through the known object size and the ground plane, drift through the stance feet.
+    - Then the robust-stability conditions of MHE (horizon length, arrival cost). References:
+      - Rawlings, Mayne & Diehl, *Model Predictive Control*, ch. 4;
+      - Allan & Rawlings, robust stability of full information estimation (SIAM J. Control Optim. 2021);
+      - Schiller, Muntwiler, Köhler, Zeilinger & Müller, a Lyapunov function for robust stability of MHE (IEEE TAC 2023).
+    - Note: no robot generated the data, so the robot's "true state" is a modelling device. The guarantee to aim for is convergence to the noise-free full-information estimate.
+    - → write-up: a section "Estimator properties" in `res/formulation.md`.
+11. [ ] **Tests:** FK (robot and SMPL), Laplacian, process models, and a 30-frame solve (CPU, under 1 min in CI).
 
-- → verify: all of OMOMO, with metrics and time per frame logged to MLflow next to the baseline.
+- → verify: all of OMOMO for A0 and A1, with metrics and time per frame logged to MLflow next to the baseline.
 
 ## M4 — Noise-robustness benchmark
 
-1. [ ] **Synthetic noise on OMOMO** (`evaluation/noise.py`), seeded, at levels from clean to video-like:
-   - jitter;
-   - slow drift;
-   - depth-scale error;
-   - occlusion dropouts ($R \to \infty$);
-   - object-pose noise;
-   - contact flicker.
-   - After M5, fit the levels to real estimator residuals on the M4.3 dataset.
-2. [ ] **Metrics:** error against the retarget of the clean input (joint RMSE, keypoint error, contact gap, contact timing), plus the M2.5 metrics.
+1. [ ] **Synthetic noise on OMOMO** (`evaluation/noise.py`), seeded, at levels from clean to video-like, in two classes. The split check (item 5) needs both.
+   - White: jitter, occlusion dropouts ($R \to \infty$), contact flicker, object-pose jitter.
+   - Smooth or biased: slow drift, depth-scale error. These look like embodiment mismatch, so they are where the split can fail.
+   - After M5, fit the levels to real estimator residuals on the M4.4 dataset.
+2. [ ] **Calibration of the covariances.**
+   - **$E$ (embodiment mismatch)** on clean OMOMO:
+     - Solve A0 with $R \to 0$. There every Laplacian residual $\hat e_{t,i} = \mathcal{L}_i(Z_t) - \mathcal{L}_i(P_t(\hat q_t))$ is mismatch, because the input has no noise.
+     - $E_i$ is their covariance, per keypoint or per body part.
+     - The residual depends on the $E$ used to weight the solve, so iterate (solve, re-estimate $E$) until it stops changing.
+   - **$R$ (reconstruction noise)** on BEHAVE: $y - z^{GT}$ is pure reconstruction noise. Fit $R$ as a function of the estimator's confidence.
+     - BEHAVE's ground truth is itself fitted, so $R$ also contains its fitting error.
+3. [ ] **Metrics:** error against the retarget of the clean input (joint RMSE, keypoint error, contact gap, contact timing), plus the M2.5 metrics.
    - Baselines:
      - per-frame OmniRetarget;
      - OmniRetarget on a filtered input (Savitzky–Golay or a Kalman smoother).
-3. **Video dataset with ground truth: BEHAVE** (decided 2026-12-16). It is the only candidate with video, body ground truth, object meshes and per-frame object poses, behind public links.
+4. **Video dataset with ground truth: BEHAVE** (decided 2026-12-16). It is the only candidate with video, body ground truth, object meshes and per-frame object poses, behind public links.
    - EMDB, RICH and SLOPER4D have no objects. InterCap needs an account, so its sizes couldn't be checked.
    - [x] ~~`scripts/fetch_behave.sh` puts the test split in `data/behave/` (5.5 GB)~~ (2026-12-16)
      - Contents:
@@ -234,14 +278,22 @@ It follows `res/formulation.md`. The G1 (29 DoF) comes first.
    - Licence (MPG, non-commercial research):
      - Data derived from BEHAVE, such as retargeted motions, can't be shared without MPG's permission. It is for evaluation only and never goes into the released dataset.
      - Faces must be blurred in published images, and the paper must be cited.
-   - [ ] **(user)** The SMPL-H model files (mano.is.tue.mpg.de, needs registration), to turn the fits into joints.
+   - [ ] **(user)** The SMPL-H model files (mano.is.tue.mpg.de, needs registration), to turn the fits into joints. Also needed for M3.8.
    - Running the monocular part needs M5.1.
-4. [ ] **Ablations:**
-   - H, s, Q, R and ρ;
+5. [ ] **Split check:** does the estimator separate reconstruction noise from embodiment mismatch?
+   - On OMOMO with synthetic noise, the injected noise is known. Compare $\hat\nu = y - \hat z$ with it, and $\hat e$ with the mismatch from the clean-input run.
+   - Do this separately for white and for smooth/biased noise.
+   - If smooth noise ends up in $\hat e$, add bias states (open decision).
+6. [ ] **Ablations:**
+   - A0 (single layer) vs A1 (two layers, minimum jerk on both) vs A2 (two layers, Newton–Euler robot);
+   - $H$, $s$, $Q^h$, $Q^r$, $R$, $E$ and ρ;
    - hard vs. soft anchors;
    - the optional temporal Laplacian (with filtered targets).
 
-- → verify: the MHE beats both baselines at every noise level, and on the M4.3 dataset.
+- → verify:
+  - the MHE beats both baselines at every noise level, and on the M4.4 dataset;
+  - A1 beats A0 on noisy input;
+  - the split check passes for white noise, with the result for smooth noise reported.
 
 ## M5 — Reconstruction front end (`src/mhe_retarget/recon/`, modular)
 
@@ -265,7 +317,7 @@ The user downloads the model weights and SMPL-X; they are never shipped. `mhe-re
    - object mesh from images, plus FoundationPose tracking.
 3. [ ] **Confidences:** from keypoint scores, visibility, or the spread across backends or test-time augmentations. They feed $R_{t,i}$.
 
-- → verify: MPJPE / W-MPJPE and object-pose error on the M4.3 dataset; swapping one backend needs no change to the core.
+- → verify: MPJPE / W-MPJPE and object-pose error on the M4.4 dataset; swapping one backend needs no change to the core.
 
 ## M6 — Data engine for internet videos (`src/mhe_retarget/data/`)
 
@@ -311,7 +363,11 @@ The user downloads the model weights and SMPL-X; they are never shipped. `mhe-re
 
 - M0.4: the copyright holder (you, or ETH Zurich if the work is done under ETH employment).
 - When the repo goes public: before or after the paper.
-- ~~M4.3: the video dataset with ground truth.~~ Decided 2026-12-16: BEHAVE (test split), for evaluation only.
+- ~~M4.4: the video dataset with ground truth.~~ Decided 2026-12-16: BEHAVE (test split), for evaluation only.
+- ~~M3: how to represent the human state.~~ Decided 2026-12-18: SMPL (body joints, shape fixed per sequence).
+- M4.5: bias states for smooth video errors.
+  - A per-sequence scale and a slow drift, estimated with the motion: $y_t = s\, J(\theta_t,\beta) + d_t + \nu_t$, with $d_{t+1} = d_t + \eta_t$.
+  - Decide after the split check.
 - M3.1: the solver at scale (IPOPT vs. acados vs. Aligator), once there are timings.
 - Whether `res/formulation.md` moves to `docs/` (public).
 - A live catalogue database, only if a curation UI is needed.
