@@ -110,15 +110,20 @@ Only what M2–M4 need. The data-engine parts come in M6.
      - in `dev`: `mhe-retarget --help` runs, `pytest` passes, MuJoCo renders a frame with EGL on the GPU, and a run logs to MLflow;
      - the baseline retargets `sub3_largebox_003` into `runs/` as the host user, with the same result as before.
    - The old image `data-engine/holosoma-retargeting:dev` (2.2 GB) is no longer used; remove it with `docker rmi` if you like.
-4. [ ] **Euler.**
-   - Build the `.sif` from the dev image (`apptainer build … docker-daemon://…`, or from a registry).
-   - Check the GPU with `--nv`.
-   - Write the scratch limits (file count, purge period) in `docs/euler.md`.
-   - → verify: `mhe-retarget --help` runs in the `.sif` on a compute node.
-5. [ ] **Executor:** a `submitit` wrapper.
-   - `local`: a process pool. `slurm`: a job array, one task per chunk of clips.
-   - Resources per stage come from the config.
-   - → verify: a 2-task array on Euler and the same call run locally write identical outputs.
+4. **Euler.**
+   - [x] ~~`scripts/build_sif.sh` builds `runs/mhe-retarget.sif` (438 MB) from the dev image~~ (2026-12-16)
+     - It uses a local apptainer, or else the official `ghcr.io/apptainer/apptainer` container.
+     - Checked: the build works, and the image's environment has the pixi env on `PATH`.
+     - Running it was not checked locally, because unprivileged containers here have no user namespaces.
+   - [x] ~~`docs/euler.md`: setup and checks~~ (2026-12-16)
+   - [ ] **(user)** On Euler: run the checks in `docs/euler.md` (`mhe-retarget --help` in the `.sif` on a compute node, the GPU with `--nv`), and record the storage limits and partitions there.
+5. **Executor:** `mhe_retarget/jobs.py`, `run_array(fn, items, backend=..., n_tasks=..., resources=...)` over submitit.
+   - [x] ~~Local and SLURM backends~~ (2026-12-16)
+     - Items are split into `n_tasks` chunks with one task per chunk, which bounds local processes and SLURM array size.
+     - `Resources` is per stage: CPUs, GPUs, memory, time, partition, array parallelism.
+     - `python=` starts SLURM tasks inside the `.sif` instead of the submitting Python.
+   - [x] ~~Tests (chunking; 2 local tasks in 2 processes) and `scripts/smoke_jobs.py`~~ (2026-12-16). Host and dev container write identical files.
+   - [ ] **(user)** → verify on Euler: `scripts/smoke_jobs.py --backend slurm`, native and with `--python "apptainer exec …"`, writes the same files as locally (`docs/euler.md`).
 6. [ ] **CI** (GitHub Actions): ruff, pytest (CPU), wheel build.
    - → verify: green on the first M1 PR.
 
