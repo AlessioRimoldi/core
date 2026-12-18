@@ -4,7 +4,7 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
 
 **Goal:** an open-source package that retargets human motion (mocap or monocular video) to humanoids, using the constrained moving-horizon estimator (MHE) in `res/formulation.md`. Around it, a data engine runs it over thousands of internet videos, on a local GPU workstation and on ETH Euler (SLURM).
 
-**Priority:** M0 → M1 → M2 → M3 → M4 is the paper path. M5 and M6 can start once the measurement format (M2.1) is frozen. M4.4 needs M5.1. M8 comes after the paper.
+**Priority:** M0 → M1 → M2 → M3 → M4 is the paper path. M5 and M6 can start once the measurement format (M2.1) is frozen. M4.4 needs M5.3–M5.6 (the video pipeline). M8 comes after the paper.
 
 **Notes:**
 
@@ -27,7 +27,8 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
 - **Environments:** pixi.
   - The core lives in `default`.
   - Each reconstruction backend gets its own `recon-<name>` env, because backends pin different torch/CUDA versions.
-  - The core runs a backend as a subprocess in its env and reads its output file. A backend needs its own container only if its system dependencies clash.
+  - The core runs a backend as a subprocess in its env and reads its output file.
+  - Backends with compiled CUDA extensions (FoundationPose, CARI4D) use their upstream Docker image instead (Apptainer on Euler), behind the same runner interface (M5.1).
 - **Jobs:** `submitit` runs the same stage code in a local process pool or as a SLURM job array. Each stage declares its resources: the MHE runs on CPU nodes, reconstruction on GPU nodes.
 - **No database server:**
   - **Catalogue:** Parquet tables queried with DuckDB.
@@ -132,14 +133,17 @@ Only what M2–M4 need. The data-engine parts come in M6.
 
 1. [ ] **Measurement format v1** (`io/measurement.py`): one `.npz` per clip, with a `schema_version`.
    - It is the interface between reconstruction and retargeting, so freeze it before M5 and M6.
-   - Contents:
-     - **human:** joint positions (T, J, 3) in a z-up world frame, joint names, and a confidence or covariance per joint (the $R_{t,i}$ of the MHE);
-     - **objects:** mesh reference, poses (T, 7) and pose covariance;
-     - **scene:** ground plane or terrain mesh;
-     - **camera:** intrinsics and per-frame extrinsics (video only);
-     - **contact segments:** body, object, $t^{on}$, $t^{off}$, anchor in the object frame, covariance;
-     - **provenance:** source clip, backends and their versions, config hash.
-   - Body-model parameters (betas) never go into anything released.
+   - Contents, all in a metric, gravity-aligned, z-up world frame with the ground at z = 0:
+     - **human:**
+       - `body_model` (`smplh` | `smplx`; SMPL-X with expression, jaw and eyes zeroed), pose θ (T, ...), shape β, gender;
+       - the 22 body joints (shared by SMPL-H and SMPL-X) as positions (T, 22, 3), with a confidence or covariance per joint (the $R_{t,i}$ of the MHE).
+     - **objects:** mesh reference, poses (T, 7) and a pose confidence or covariance per frame ($R^o$);
+     - **scene:** gravity direction, ground plane, optional static-scene mesh (terrain, furniture);
+     - **camera:** intrinsics $K$ and per-frame extrinsics (video only);
+     - **contact segments:** body, object, $t^{on}$, $t^{off}$, anchor in the object frame, covariance, source (proximity or CARI4D);
+     - **provenance:** source clip, backends with their versions, config hashes and licences.
+   - The body-model parameters (θ, β) never go into anything released.
+   - Design: `docs/reconstruction.md` (what the video pipeline writes into it).
    - → verify: a write–read round trip in a unit test.
 2. [ ] **Converters** from OMOMO `.pt`, AMASS SMPL-X and LAFAN to the measurement format.
    - Reuse holosoma's loaders: `src/utils.py` (`load_intermimic_data`, `load_object_data`) and `data_utils/`.
@@ -258,7 +262,7 @@ Order:
      - Solve A0 with $R \to 0$. There every Laplacian residual $\hat e_{t,i} = \mathcal{L}_i(Z_t) - \mathcal{L}_i(P_t(\hat q_t))$ is mismatch, because the input has no noise.
      - $E_i$ is their covariance, per keypoint or per body part.
      - The residual depends on the $E$ used to weight the solve, so iterate (solve, re-estimate $E$) until it stops changing.
-   - **$R$ (reconstruction noise)** on BEHAVE: $y - z^{GT}$ is pure reconstruction noise. Fit $R$ as a function of the estimator's confidence.
+   - **$R$ (reconstruction noise)** on BEHAVE: $y - z^{GT}$ is pure reconstruction noise. Fit $R$ as a function of the estimator's confidence (done in M5.10).
      - BEHAVE's ground truth is itself fitted, so $R$ also contains its fitting error.
 3. [ ] **Metrics:** error against the retarget of the clean input (joint RMSE, keypoint error, contact gap, contact timing), plus the M2.5 metrics.
    - Baselines:
@@ -279,7 +283,7 @@ Order:
      - Data derived from BEHAVE, such as retargeted motions, can't be shared without MPG's permission. It is for evaluation only and never goes into the released dataset.
      - Faces must be blurred in published images, and the paper must be cited.
    - [ ] **(user)** The SMPL-H model files (mano.is.tue.mpg.de, needs registration), to turn the fits into joints. Also needed for M3.8.
-   - Running the monocular part needs M5.1.
+   - Running the monocular part needs M5.3–M5.6 (the video pipeline).
 5. [ ] **Split check:** does the estimator separate reconstruction noise from embodiment mismatch?
    - On OMOMO with synthetic noise, the injected noise is known. Compare $\hat\nu = y - \hat z$ with it, and $\hat e$ with the mismatch from the clean-input run.
    - Do this separately for white and for smooth/biased noise.
@@ -297,27 +301,103 @@ Order:
 
 ## M5 — Reconstruction front end (`src/mhe_retarget/recon/`, modular)
 
-Each backend:
+Video → SMPL-H/X human + 4D environment → the measurement file (M2.1) → the MHE (M3). Design: `docs/reconstruction.md`.
 
-- runs in its own pixi env (`recon-<name>`);
-- is registered through an entry point;
-- writes measurement-format pieces with confidences.
+Two pipelines, compared on BEHAVE (planned 2026-12-18):
 
-The user downloads the model weights and SMPL-X; they are never shipped. `mhe-retarget recon setup <name>` says where to get them.
+- **S, specialised models:**
+  - GVHMR (human);
+  - UniDepth V2 (metric depth and intrinsics), or a camera/depth model for moving cameras;
+  - a first-frame object mesh plus FoundationPose tracking;
+  - our merge step.
+- **C, CARI4D** (Xie et al., CVPR 2026): human and object together, at metric scale. Our merge step adds only gravity and the ground.
+- **H:** CARI4D's object with GVHMR's human.
 
-1. [ ] **Interfaces:**
-   - `HumanReconstructor`: world-grounded body, joints and confidences;
-   - `SceneReconstructor`: camera, metric depth, ground and terrain;
-   - `ObjectReconstructor`: mesh plus a 6-DoF track;
-   - `ContactEstimator`: segments and anchors, with covariance.
-   - A merge step builds one measurement file from these.
-2. [ ] **First backends** (check the state of the art when starting):
-   - world-grounded human mesh recovery (GVHMR, WHAM or newer);
-   - camera and depth (MegaSaM or VGGT class);
-   - object mesh from images, plus FoundationPose tracking.
-3. [ ] **Confidences:** from keypoint scores, visibility, or the spread across backends or test-time augmentations. They feed $R_{t,i}$.
+1. [ ] **Backend interface and runners** (`recon/`).
+   - Slots, registered through entry points:
+     - `Preprocess`;
+     - `HumanReconstructor`;
+     - `SceneReconstructor` (depth, intrinsics, camera motion, ground, static mesh);
+     - `ObjectReconstructor` (mesh plus a 6-DoF track);
+     - `ContactEstimator`;
+     - `JointHOIReconstructor` (human and object together, e.g. CARI4D).
+   - Two runners:
+     - a pixi env (`recon-<name>`);
+     - the backend's upstream Docker image (Apptainer on Euler), for backends with compiled CUDA extensions.
+   - Third-party code is fetched by `scripts/fetch_<backend>.sh` at a pinned commit (like `fetch_holosoma.sh`), and weights go in `data/checkpoints/<backend>/`.
+   - `mhe-retarget recon setup <backend>` checks the weights and prints the licence and the download links.
+   - Outputs go to `runs/recon/<stage>/<config_hash>/<clip>/` and run through `jobs.run_array` with GPU `Resources`.
+   - → verify: a dummy backend in each runner type writes its stage file, and switching backends is a config change.
+2. [ ] **Preprocess** (shared by S and C):
+   - decode at 30 fps;
+   - single-person detection and tracking;
+   - human masks;
+   - human and object masks: SAM 3 with text prompts (e.g. "person", "a backpack"), tracked through the video. CARI4D recommends it and ships `prep/run_sam3_masks.py`; its checkpoint is gated on Hugging Face.
+     - On BEHAVE the prompt is the category from `params/<seq>/info.json`.
+     - On internet video, the object near the hands is chosen automatically (M6).
+     - CARI4D needs the object mostly visible in the first frame; the M6 filters check it.
+   - → verify: mask IoU against BEHAVE's masks on 5 clips (the masks are a separate 10 GB download, `masks/masks-date03.tar`).
+3. [ ] **Human: GVHMR** (zju3dv/GVHMR).
+   - Output: SMPL-X in the camera frame and in a gravity-aligned world frame (y-up), plus the intrinsics `K_fullimg`.
+     - Expression, jaw and eyes are zeroed. The hands are zero, because GVHMR doesn't estimate them.
+   - Camera rotation: SimpleVO by default, DPVO optionally, none with `--static_cam` (BEHAVE).
+   - Joint confidences: from its saved ViTPose 2D keypoints (COCO-17 mapped to the 22 SMPL body joints; joints with no COCO counterpart take their neighbours' confidence). They feed $R_{t,i}$.
+   - [ ] **(user)** SMPL-X and SMPL registration, the GVHMR checkpoints (Google Drive), and the GVHMR project registration. Links: `docs/reconstruction.md`, Downloads and registrations.
+     - Its licence, GVHMR PRL v1.0, makes non-commercial use free, but organisations must register each project through a free form.
+   - **Intrinsics ablation.** GVHMR doesn't estimate intrinsics from the image: without `--f_mm` it guesses them from the image size (`estimate_K(width, height)`). Run it with three intrinsics:
+     - (a) its default guess;
+     - (b) UniDepth V2's intrinsics;
+     - (c) BEHAVE's calibration (`data/behave/calibs/intrinsics`).
+     - Pass $K$ through `--f_mm` (converted from pixels; check GVHMR's convention) or by replacing `K_fullimg`.
+   - → verify:
+     - W-MPJPE, WA-MPJPE and PA-MPJPE on BEHAVE's 22 body joints (the ground truth is SMPL-H), for (a), (b) and (c);
+     - how the depth-alignment scale $s$ of M5.6 changes across (a)–(c);
+     - runtime and VRAM on the 8 GB laptop GPU.
+4. [ ] **Scene.**
+   - Metric depth and intrinsics: UniDepth V2 by default. It is what CARI4D uses, so the comparison isolates the other differences.
+   - Camera motion for moving cameras: MegaSaM, π3 or VGGT-Ω, chosen after a test (open decision).
+   - Ground plane: RANSAC on the background depth, constrained to the gravity from GVHMR.
+   - Optional static-scene mesh: a TSDF of the background depth, for terrain and furniture (the non-penetration constraints and the mesh's scene points).
+   - → verify: the ground-plane height and normal against BEHAVE's calibration.
+5. [ ] **Object.**
+   - The mesh from the first frame: Hunyuan3D-2, as in CARI4D's `prep/run_hy3d_recon.py`. That script uses the shape model `hunyuan3d-dit-v2-0` (fp16) and the texture model `hunyuan3d-paint-v2-0-turbo` with `hunyuan3d-delight-v2-0`; GLB → OBJ goes through Blender, or trimesh.
+   - SAM 3D Objects is the alternative. CARI4D's docs accept it too, and EU, UK and Korean users need it, because Hunyuan3D-2's licence excludes those territories.
+   - Its metric scale, fitted to the depth.
+   - FoundationPose tracking on the predicted depth, with a check for 180° flips (CARI4D reports them under fast motion and occlusion).
+   - Its per-frame score feeds $R^o$.
+   - → verify: object rotation and translation error, and the mesh's Chamfer distance to BEHAVE's object template.
+6. [ ] **Merge and align** into the M2.1 frame (metric, gravity-aligned, z-up, ground at z = 0).
+   - Fit GVHMR's in-camera human to the depth inside the human mask: a depth offset and a global scale, as CARI4D does for NLF.
+   - Take the camera-to-gravity rotation from GVHMR (its world vs. in-camera parameters).
+   - Put the ground at z = 0 and the origin under the first-frame pelvis.
+   - Move the object poses and the scene into the same frame, then write the measurement file.
+   - → verify: reprojection overlays on 5 clips, and human/object errors against BEHAVE's ground truth in the world frame.
+7. [ ] **Contacts.**
+   - Segments: hand/foot–object proximity plus consistent relative velocity, with a minimum duration.
+   - Anchor: the segment mean in the object frame; covariance: the anchor's spread over the segment.
+   - In path C, CARI4D's hand contacts.
+   - → verify: contact F1 against contacts from BEHAVE's ground-truth proximity.
+8. [ ] **CARI4D backend** (NVlabs/CARI4D).
+   - Their Docker image (`xiexh20/cari4d`), with an adapter into the merge step (gravity and ground only).
+   - Inputs we provide:
+     - the SAM 3 masks from item 2, packed into their HDF5 format;
+     - the mesh from item 5;
+     - 2D keypoints: GVHMR's ViTPose COCO-17 with confidences, which CARI4D accepts (J = 17). That makes Sapiens or OpenPose unnecessary. It needs Pose2Mesh's `J_regressor_coco.npy`.
+   - Internals: UniDepth, NLF, Hunyuan3D-2, FoundationPose, and CoCoNet (learned, trained on BEHAVE and HODome), plus a contact-aware optimization. Output: SMPL-H, the object mesh, per-frame object poses and hand contacts.
+   - Cost: about 45 min per 300 frames on an A100-80GB (its Table 5). It runs on an evaluation subset only, on Euler.
+   - Licence: NVIDIA, non-commercial research only.
+   - Moving cameras: not stated in the paper; check before using it on internet video.
+   - → verify: its numbers on a few of its 62 BEHAVE test videos match its Table 1.
+9. [ ] **Comparison on BEHAVE: S vs C vs H**, MLflow experiment `recon-behave`.
+   - Metrics:
+     - CARI4D's protocol (CD-h, CD-o, CD-c in cm, Acc-h, Acc-o, first-frame alignment), so the numbers compare with its paper;
+     - W-MPJPE, object pose error, contact F1;
+     - runtime and VRAM per clip.
+   - **Downstream (the number that matters):** retarget each reconstruction with the M3 estimators (A0 and A1), and compare with retargeting BEHAVE's ground truth (robot-motion error, contact gap, penetration).
+   - Fairness: BEHAVE is in-distribution for CARI4D (CoCoNet trained on it), not for GVHMR. Report this, and add an unseen HOI set (open decision).
+10. [ ] **Confidence calibration:** fit the human $R_{t,i}$ (against ViTPose confidence) and the object $R^o$ (against the FoundationPose score) on BEHAVE. This is M4.2's $R$.
 
-- → verify: MPJPE / W-MPJPE and object-pose error on the M4.4 dataset; swapping one backend needs no change to the core.
+- → verify: video → measurement → MHE runs end to end on 5 BEHAVE clips, and switching between S and C is a config change.
 
 ## M6 — Data engine for internet videos (`src/mhe_retarget/data/`)
 
@@ -356,6 +436,7 @@ The user downloads the model weights and SMPL-X; they are never shipped. `mhe-re
      - the code version.
    - No videos and no human body parameters.
 4. [ ] **(user)** Check the dataset release with ETH legal / data protection first.
+   - Include the licences of the reconstruction models the motions pass through: GVHMR PRL, NVIDIA non-commercial (CARI4D, FoundationPose), Hunyuan3D-2. Do they allow releasing derived motions?
 
 - → verify: on a clean machine, `pip install mhe-retarget` works, `mhe-retarget retarget` runs on a demo clip, and a clip from the downloaded dataset plays in viser.
 
@@ -365,6 +446,11 @@ The user downloads the model weights and SMPL-X; they are never shipped. `mhe-re
 - When the repo goes public: before or after the paper.
 - ~~M4.4: the video dataset with ground truth.~~ Decided 2026-12-16: BEHAVE (test split), for evaluation only.
 - ~~M3: how to represent the human state.~~ Decided 2026-12-18: SMPL (body joints, shape fixed per sequence).
+- M5.4: the camera/depth model for moving cameras: MegaSaM, π3 or VGGT-Ω. Test on moving-camera clips first. EMDB has camera ground truth but needs registration and has no objects.
+- M5.5: the object-mesh model. Hunyuan3D-2 is the default, as in CARI4D.
+  - Its licence territory is worldwide except the EU, the UK and South Korea, so it is fine in Switzerland (read 2026-12-18).
+  - The package needs SAM 3D Objects as the backend for users in those territories.
+- M5.9: an unseen HOI evaluation set for a fair S-vs-C comparison. InterCap needs an account.
 - M4.5: bias states for smooth video errors.
   - A per-sequence scale and a slow drift, estimated with the motion: $y_t = s\, J(\theta_t,\beta) + d_t + \nu_t$, with $d_{t+1} = d_t + \eta_t$.
   - Decide after the split check.
