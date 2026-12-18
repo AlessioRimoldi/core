@@ -220,12 +220,22 @@ It follows `res/formulation.md`. The G1 (29 DoF) comes first.
    - Baselines:
      - per-frame OmniRetarget;
      - OmniRetarget on a filtered input (Savitzky–Golay or a Kalman smoother).
-3. [ ] **(user)** **Video dataset with ground truth.**
-   - Candidates:
-     - EMDB (human, in the wild);
-     - BEHAVE and InterCap (human + object);
-     - RICH or SLOPER4D (human + scene).
-   - Check the licences. Running it needs M5.1.
+3. **Video dataset with ground truth: BEHAVE** (decided 2026-12-16). It is the only candidate with video, body ground truth, object meshes and per-frame object poses, behind public links.
+   - EMDB, RICH and SLOPER4D have no objects. InterCap needs an account, so its sizes couldn't be checked.
+   - [x] ~~`scripts/fetch_behave.sh` puts the test split in `data/behave/` (5.5 GB)~~ (2026-12-16)
+     - Contents:
+       - Date03: 90 sequences plus 2 empty-room recordings;
+       - Kinect view 1 only, as 2048×1536 videos at 30 fps;
+       - 30 fps SMPL-H and object fits (`params/<seq>/`, all 299 sequences);
+       - object meshes, calibrations, frame times, the split and the error frames.
+     - The ground truth is in the view-1 camera frame, so view 1 is the monocular input. It is pseudo ground truth fitted from 4 RGB-D views, not marker mocap.
+     - The fit `frame_times` (e.g. `t0003.000`, in seconds) map to video frames through `times/<seq>.1.time.json` (µs per frame). Checked on `Date03_Sub03_backpack_back`: 1500 video frames (50 s), and 1335 fitted frames from 3.0 to 47.5 s.
+     - Other views need a new download of the 17.7 GB archive: `VIEWS="0 1 2 3" scripts/fetch_behave.sh`.
+   - Licence (MPG, non-commercial research):
+     - Data derived from BEHAVE, such as retargeted motions, can't be shared without MPG's permission. It is for evaluation only and never goes into the released dataset.
+     - Faces must be blurred in published images, and the paper must be cited.
+   - [ ] **(user)** The SMPL-H model files (mano.is.tue.mpg.de, needs registration), to turn the fits into joints.
+   - Running the monocular part needs M5.1.
 4. [ ] **Ablations:**
    - H, s, Q, R and ρ;
    - hard vs. soft anchors;
@@ -301,7 +311,7 @@ The user downloads the model weights and SMPL-X; they are never shipped. `mhe-re
 
 - M0.4: the copyright holder (you, or ETH Zurich if the work is done under ETH employment).
 - When the repo goes public: before or after the paper.
-- M4.3: the video dataset with ground truth.
+- ~~M4.3: the video dataset with ground truth.~~ Decided 2026-12-16: BEHAVE (test split), for evaluation only.
 - M3.1: the solver at scale (IPOPT vs. acados vs. Aligator), once there are timings.
 - Whether `res/formulation.md` moves to `docs/` (public).
 - A live catalogue database, only if a curation UI is needed.
