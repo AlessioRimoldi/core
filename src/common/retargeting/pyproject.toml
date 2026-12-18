@@ -60,6 +60,7 @@ test = "pytest"
 lint = "ruff check . && ruff format --check ."
 build-wheel = "python -m build --wheel --outdir dist"
 fetch-holosoma = "bash scripts/fetch_holosoma.sh"
+fetch-soma-retargeter = "bash scripts/fetch_soma_retargeter.sh"
 fetch-omomo = "bash scripts/fetch_omomo.sh"
 
 # ---------------------------------------------------------------- tools
