@@ -72,7 +72,9 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
    - [x] ~~Name `mhe-retarget` (free on PyPI)~~ (2026-12-16). **(user)** Rename the GitHub repo, then `git remote set-url origin …`.
    - [x] ~~`LICENSE` (Apache-2.0, as holosoma) and `NOTICE` (credits holosoma)~~ (2026-12-16)
    - [ ] The copyright holder for `NOTICE` and the package metadata (see Open decisions).
-5. [ ] **Tooling:** ruff, pre-commit (as in core), pytest.
+5. [x] ~~**Tooling:** ruff, pre-commit, pytest~~ (2026-12-16)
+   - The pre-commit hooks: whitespace, YAML/TOML, large files, ruff check and format, shellcheck. `patches/` is excluded from the whitespace hooks.
+   - ruff 0.17.7 in both pixi and pre-commit. Run `pixi run pre-commit install` once per clone.
 6. [ ] **(user)** Push `main`, then land M0 as a Graphite stack.
 
 - → verify: a fresh clone builds the containers, `pre-commit run --all-files` passes, and `gt log` shows the stack.
@@ -81,13 +83,18 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
 
 Only what M2–M4 need. The data-engine parts come in M6.
 
-1. [ ] **pixi workspace** in `pyproject.toml`: PEP 621 metadata, a build backend for the wheel, pixi for the envs.
-   - Env `default`: numpy, scipy, casadi, pin, mujoco, trimesh, tyro, pytest.
-   - Features: `track` (mlflow), `viz` (viser).
-   - → verify: `pixi install --frozen` works on the workstation and on Euler.
-2. [ ] **Package skeleton** `src/mhe_retarget/`: `io/`, `robots/`, `mhe/`, `contacts/`, `eval/`, `recon/`, `data/`, `viz/`, `track/`, `cli.py`.
-   - Empty modules, and a `tyro` CLI with every command as a stub.
-   - → verify: `pixi run mhe-retarget --help` lists the commands.
+1. [x] ~~**pixi workspace** in `pyproject.toml`: PEP 621 metadata, hatchling for the wheel, pixi for the env~~ (2026-12-16)
+   - Env `default`: Python 3.12 and the package in editable mode with all extras (`viz`: viser; `track`: mlflow-skinny; `data`: submitit), plus pytest, ruff, pre-commit and build.
+   - Resolved: numpy 2.5.5, casadi 3.8.2, Pinocchio 4.1.0 (`pin`), MuJoCo 4.1.0, mlflow-skinny 3.18.1, submitit 1.5.4.
+   - The env clears `PYTHONPATH`: the host's ROS (sourced in `~/.bashrc`) otherwise loads its pytest plugins and breaks the tests.
+   - Tasks: `test`, `lint`, `build-wheel`, `fetch-omomo`, `fetch-holosoma`.
+   - [x] ~~→ verify: `pixi install` on the workstation~~ (2026-12-16)
+   - [ ] **(user)** → verify: `pixi install --frozen` on Euler.
+2. [x] ~~**Package skeleton** `src/mhe_retarget/`: `io/`, `robots/`, `mhe/`, `contacts/`, `evaluation/`, `recon/`, `data/`, `viz/`, `track/`, `cli.py`~~ (2026-12-16)
+   - `evaluation/`, not `eval/`, because `eval` is a Python builtin. The CLI command is still `eval`.
+   - Empty modules, and a `tyro` CLI with every command as a stub that exits with its TO-DO item.
+   - Tests: `--help` lists the commands, and importing every module of the core loads no extra (mlflow, viser, submitit).
+   - Checked: `pixi run mhe-retarget --help` lists the commands, and `pixi run test` passes.
 3. [ ] **Docker** in `docker/`, with a `docker.sh` (start, stop, enter, build) as in core.
    - `dev`: CUDA base, pixi, EGL for MuJoCo rendering, source bind-mounted.
    - `mlflow`: a pinned, current MLflow server, with a SQLite backend and artifacts on a volume (`docker/data/mlruns`, as in core).
@@ -132,7 +139,7 @@ Only what M2–M4 need. The data-engine parts come in M6.
 4. [ ] **Baseline:** OmniRetarget on all of OMOMO, robot-only and object interaction, with `examples/parallel_robot_retarget.py` in the `baseline` container.
    - Record the infeasible clips: HOI-Retarget reports OmniRetarget infeasible on 9.6 % of OMOMO clips.
    - → verify: the numbers match the OmniRetarget paper's OMOMO results within noise.
-5. [ ] **Metrics** (`eval/`), one row per clip in a Parquet table.
+5. [ ] **Metrics** (`evaluation/`), one row per clip in a Parquet table.
    - holosoma's metrics, ported or called:
      - penetration duration and maximum depth (`evaluate_penetration`);
      - foot sliding (`detect_foot_sliding`);
@@ -154,7 +161,7 @@ Only what M2–M4 need. The data-engine parts come in M6.
 It follows `res/formulation.md`. The G1 (29 DoF) comes first.
 
 1. [ ] **Solver check first:** Pinocchio + CasADi + IPOPT. This is HOI-Retarget's stack: exact derivatives, sparse, hard constraints.
-   - Check that `pinocchio.casadi` ships in the PyPI `pin` wheel, because the PyPI package needs it. If it doesn't, write our own CasADi forward kinematics from the URDF (a tree of revolute joints).
+   - Checked 2026-12-16: the PyPI `pin` wheel (Pinocchio 4.1.0) does **not** ship `pinocchio.casadi`; only conda-forge's build has it. The PyPI package therefore needs our own CasADi forward kinematics from the URDF (a tree of revolute joints).
    - Write the problem stage-wise (one stage per frame), so acados or Aligator can replace IPOPT if speed demands it.
    - → verify: CasADi FK matches MuJoCo (holosoma `models/g1/g1_29dof.xml`) to 1e-9 on 1000 random configurations.
 2. [ ] **Robot spec** (`robots/g1.yaml`):
@@ -185,7 +192,7 @@ It follows `res/formulation.md`. The G1 (29 DoF) comes first.
 
 ## M4 — Noise-robustness benchmark
 
-1. [ ] **Synthetic noise on OMOMO** (`eval/noise.py`), seeded, at levels from clean to video-like:
+1. [ ] **Synthetic noise on OMOMO** (`evaluation/noise.py`), seeded, at levels from clean to video-like:
    - jitter;
    - slow drift;
    - depth-scale error;
