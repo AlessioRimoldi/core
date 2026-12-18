@@ -60,10 +60,14 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
    - The existing local checkout keeps the fix as commit `19bd57b`; the script leaves an existing checkout alone.
    - Checked: a fresh fetch plus the patch gives the same tree as `19bd57b`.
 2. [x] ~~**`.gitignore`**: `data/`, `runs/`, `mlruns/`, `docker/data/`, `res/`, `thirdparty/`, `.pixi/` and the caches~~ (2026-12-16)
-3. [ ] **Data.** Move OMOMO out of the submodule (`demo_data/OMOMO_new`: 4421 `.pt`, 1.9 GB, InterMimic's processed version) to `data/omomo/`.
-   - A fetch script downloads it from the link in holosoma's README.
-   - The compose service already mounts `./data`.
-   - → verify: the baseline container retargets `sub3_largebox_003` from `data/omomo/`.
+3. [x] ~~**Data**: OMOMO (InterMimic's processed version, 4421 `.pt`, 1.8 GB) moved from holosoma's `demo_data/OMOMO_new` to `data/omomo/`~~ (2026-12-16)
+   - The 2 clips holosoma tracks in git were copied, not moved, so its checkout stays clean.
+   - `scripts/fetch_omomo.sh` (`pixi run fetch-omomo`) downloads `OMOMO_new.zip` (929 MB) from the Drive link in holosoma's README.
+     - Checked: the URL, the size and the zip layout (by range requests).
+     - Not checked: the full download, because the data was already here.
+   - Checked: the baseline container retargets `sub3_largebox_003` from `data/omomo/` (196 frames in 79 s), and the result equals holosoma's shipped `demo_results` file.
+   - The baseline container writes files as root. M1.3 runs the containers as the host user.
+   - For M2.4: holosoma ships only the `largebox` object model (`models/<object>/`), so object interaction runs only on largebox clips until the other OMOMO meshes are added.
 4. **Name and licence.**
    - [x] ~~Name `mhe-retarget` (free on PyPI)~~ (2026-12-16). **(user)** Rename the GitHub repo, then `git remote set-url origin …`.
    - [x] ~~`LICENSE` (Apache-2.0, as holosoma) and `NOTICE` (credits holosoma)~~ (2026-12-16)
