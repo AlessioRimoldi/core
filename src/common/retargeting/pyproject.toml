@@ -1,0 +1,79 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mhe-retarget"
+version = "0.0.1"
+description = "Interaction-preserving humanoid motion retargeting as constrained moving-horizon estimation."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+authors = [{ name = "Alessio Rimoldi" }]
+keywords = ["humanoid", "robotics", "retargeting", "motion", "moving-horizon estimation"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# The core stays CPU-only and light: heavy or optional tools are extras.
+dependencies = [
+    "numpy>=2",
+    "scipy",
+    "casadi",
+    "pin",       # Pinocchio
+    "mujoco",
+    "trimesh",
+    "tyro",
+]
+
+[project.optional-dependencies]
+viz = ["viser"]
+track = ["mlflow-skinny"]   # client only: the server runs in docker/
+data = ["submitit"]         # local / SLURM job arrays
+
+[project.scripts]
+mhe-retarget = "mhe_retarget.cli:main"
+
+# ---------------------------------------------------------------- pixi (dev environment)
+
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[tool.pixi.dependencies]
+python = "3.12.*"
+pytest = "*"
+ruff = "==0.17.7"   # same as .pre-commit-config.yaml
+pre-commit = "*"
+python-build = "*"
+
+[tool.pixi.activation.env]
+PYTHONPATH = ""   # keep a host ROS install (sourced in ~/.bashrc) out of the env
+
+[tool.pixi.pypi-dependencies]
+mhe-retarget = { path = ".", editable = true, extras = ["viz", "track", "data"] }
+
+[tool.pixi.tasks]
+test = "pytest"
+lint = "ruff check . && ruff format --check ."
+build-wheel = "python -m build --wheel --outdir dist"
+fetch-holosoma = "bash scripts/fetch_holosoma.sh"
+fetch-omomo = "bash scripts/fetch_omomo.sh"
+
+# ---------------------------------------------------------------- tools
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM"]
+ignore = ["E501"]  # line length is left to the formatter
+
+[tool.ruff.lint.isort]
+known-first-party = ["mhe_retarget"]
