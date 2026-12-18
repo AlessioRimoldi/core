@@ -8,8 +8,11 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
 
 **Notes:**
 
+- **Location (since 2026-12-18):** the package lives in the core monorepo at `src/common/retargeting/`. Paths in this file are relative to that directory unless they say core's.
+  - It keeps its own pixi workspace (`pyproject.toml`, `pixi.lock`) and its own dev container (`./docker.sh`), separate from core's Isaac Lab environment.
+  - Its data, runs, private notes and fetched third-party code (`data/`, `runs/`, `res/`, `docker/data/`, `thirdparty/`) are gitignored inside the package, so it stays self-contained.
 - Design notes are in `docs/`. Private material stays in `res/` (gitignored): the formulation until the paper is out, and literature notes.
-- Branches go through Graphite with trunk `main`: one stack per milestone and one small PR per item group (`gt create`, `gt submit`).
+- Branches go through Graphite on core's `main`, with commit messages `type(retargeting): …` (`gt create -m`); one stack per milestone, one small PR per item group.
 - The package is `mhe-retarget`: import name `mhe_retarget`, CLI `mhe-retarget`.
 - holosoma paths below are relative to `thirdparty/holosoma/src/holosoma_retargeting/holosoma_retargeting/`.
 
@@ -55,10 +58,13 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
 - [x] ~~OmniRetarget baseline container (`docker/retargeting.Dockerfile`, `docker-compose.yml`), with the MuJoCo joint-type fix in the submodule~~ (2026-11-06)
 - [x] ~~Method formulation (`res/formulation.md`)~~ (2026-12-16)
 - [x] ~~Empty root commit on `main`; Graphite initialized with trunk `main`~~ (2026-12-16; not pushed)
+- [x] ~~Moved from the data-engine repo into core at `src/common/retargeting/`, as a `…(retargeting): …` Graphite stack on core's `main`~~ (2026-12-18)
+  - holosoma and soma-retargeter were fetched again into the package's own `thirdparty/` with their scripts. holosoma's fix now comes from the patch; the old local commit `19bd57b` is gone.
+  - **(user)** The old `data-engine` checkout can be deleted once the stack is checked. The empty `AlessioRimoldi/data-engine` GitHub repo: delete it, or keep it as the future public mirror of the package (`git subtree split`).
 
 1. [x] ~~**holosoma is not part of the repo**: it is only the comparison baseline~~ (2026-12-16)
    - The submodule is removed from the index. `scripts/fetch_holosoma.sh` clones upstream at `4ffe247` into `thirdparty/holosoma` (gitignored) and applies `patches/holosoma/0001-mujoco-joint-type-ints.patch`, the MuJoCo joint-type fix.
-   - The existing local checkout keeps the fix as commit `19bd57b`; the script leaves an existing checkout alone.
+   - The script leaves an existing checkout alone. (Until 2026-12-18 the local checkout carried the fix as commit `19bd57b`.)
    - Checked: a fresh fetch plus the patch gives the same tree as `19bd57b`.
 2. [x] ~~**`.gitignore`**: `data/`, `runs/`, `mlruns/`, `docker/data/`, `res/`, `thirdparty/`, `.pixi/` and the caches~~ (2026-12-16)
 3. [x] ~~**Data**: OMOMO (InterMimic's processed version, 4421 `.pt`, 1.8 GB) moved from holosoma's `demo_data/OMOMO_new` to `data/omomo/`~~ (2026-12-16)
@@ -66,17 +72,18 @@ Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, wit
    - `scripts/fetch_omomo.sh` (`pixi run fetch-omomo`) downloads `OMOMO_new.zip` (929 MB) from the Drive link in holosoma's README.
      - Checked: the URL, the size and the zip layout (by range requests).
      - Not checked: the full download, because the data was already here.
-   - Checked: the baseline container retargets `sub3_largebox_003` from `data/omomo/` (196 frames in 79 s), and the result equals holosoma's shipped `demo_results` file.
+   - Checked: the baseline container retargets `sub3_largebox_003` from `data/omomo/` (196 frames in 79 s), and the result equals `demo_results/g1/robot_only/omomo/sub3_largebox_003.npz`.
+     - Correction (2026-12-18): that file is **not** shipped by holosoma. It is gitignored, and it was a local run from 2026-11-06 (with the fix). It is kept in the checkout as a regression reference, not an upstream result.
    - The baseline container writes files as root. M1.3 runs the containers as the host user.
    - For M2.4: holosoma ships only the `largebox` object model (`models/<object>/`), so object interaction runs only on largebox clips until the other OMOMO meshes are added.
 4. **Name and licence.**
-   - [x] ~~Name `mhe-retarget` (free on PyPI)~~ (2026-12-16). **(user)** Rename the GitHub repo, then `git remote set-url origin …`.
+   - [x] ~~Name `mhe-retarget` (free on PyPI)~~ (2026-12-16). The repo rename is superseded by the move into core.
    - [x] ~~`LICENSE` (Apache-2.0, as holosoma) and `NOTICE` (credits holosoma)~~ (2026-12-16)
    - [ ] The copyright holder for `NOTICE` and the package metadata (see Open decisions).
 5. [x] ~~**Tooling:** ruff, pre-commit, pytest~~ (2026-12-16)
    - The pre-commit hooks: whitespace, YAML/TOML, large files, ruff check and format, shellcheck. `patches/` is excluded from the whitespace hooks.
    - ruff 0.17.7 in both pixi and pre-commit. Run `pixi run pre-commit install` once per clone.
-6. [ ] **(user)** Push `main`, then land M0 as a Graphite stack.
+6. [ ] **(user)** Submit the retargeting stack in core (`gt submit --stack`).
 
 - → verify: a fresh clone builds the containers, `pre-commit run --all-files` passes, and `gt log` shows the stack.
 
@@ -125,7 +132,7 @@ Only what M2–M4 need. The data-engine parts come in M6.
      - `python=` starts SLURM tasks inside the `.sif` instead of the submitting Python.
    - [x] ~~Tests (chunking; 2 local tasks in 2 processes) and `scripts/smoke_jobs.py`~~ (2026-12-16). Host and dev container write identical files.
    - [ ] **(user)** → verify on Euler: `scripts/smoke_jobs.py --backend slurm`, native and with `--python "apptainer exec …"`, writes the same files as locally (`docs/euler.md`).
-6. [x] ~~**CI** (`.github/workflows/ci.yml`): lint, tests, wheel build, and a clean install of the wheel without extras that runs the CLI~~ (2026-12-16)
+6. [x] ~~**CI**: lint, tests, wheel build, and a clean install of the wheel without extras that runs the CLI~~ (2026-12-16). Since the move it is core's `.github/workflows/retargeting.yml`, which runs only when the package changes.
    - Checked locally: the same steps pass. The wheel carries `LICENSE` and `NOTICE`, and installs from PyPI dependencies into a clean venv with no extra.
    - [ ] → verify: green on the first PR, once the stack is pushed.
 
@@ -146,6 +153,7 @@ Only what M2–M4 need. The data-engine parts come in M6.
    - Design: `docs/reconstruction.md` (what the video pipeline writes into it).
    - → verify: a write–read round trip in a unit test.
 2. [ ] **Converters** from OMOMO `.pt`, AMASS SMPL-X and LAFAN to the measurement format.
+   - LAFAN1 (77 BVH clips, Ubisoft, CC BY-NC-ND 4.0) is in `data/lafan1/`; it was moved there from holosoma's `demo_data/` on 2026-12-18. holosoma's BVH tools (`data_utils/lafan1`, the Ubisoft repo clone) stay in its checkout.
    - Reuse holosoma's loaders: `src/utils.py` (`load_intermimic_data`, `load_object_data`) and `data_utils/`.
    - Clean mocap gets a fixed small covariance.
    - → verify: the joints match holosoma's `load_motion_data` (`examples/robot_retarget.py`) on 5 OMOMO clips.
@@ -415,9 +423,12 @@ Two pipelines, compared on BEHAVE (planned 2026-12-18):
 ## M7 — Downstream validation
 
 1. [ ] **Physics proxy** (cheap, on every clip): MuJoCo inverse dynamics along the reference. Measure the residual wrench on the floating base, and check the ZMP stays inside the support polygon.
-2. [ ] **RL tracking:** holosoma whole-body tracking (IsaacSim, `thirdparty/holosoma/demo_scripts/demo_omomo_wb_tracking.sh`) on baseline and MHE references, with the same clips and the same budget.
+2. [ ] **RL tracking in core** (decided 2026-12-18): a `core_rl/tasks/motion_tracking/` task on core's Isaac Lab 3.0 + rsl_rl stack, in its own folder with its own `mdp/`, as core's tasks are.
+   - A motion loader reads our robot-motion files (M2.3) and maps joints **by name** to the articulation's `joint_names`. SONIC's converter, by contrast, hardcodes a MuJoCo → Isaac Lab index table.
+   - A motion command samples reference frames; rewards track body positions, orientations and velocities, as in SONIC and BeyondMimic.
+   - Train on baseline and MHE references, with the same clips and the same budget. holosoma's own whole-body tracking (IsaacSim) stays a fallback.
 
-- → verify: tracking success rate and MPJPE, baseline vs. MHE, logged to MLflow.
+- → verify: tracking success rate and MPJPE, baseline vs. MHE, logged to MLflow, on the shared server (open decision).
 
 ## M8 — Release
 
@@ -457,4 +468,9 @@ Two pipelines, compared on BEHAVE (planned 2026-12-18):
 - M3.1: the solver at scale (IPOPT vs. acados vs. Aligator), once there are timings.
 - Whether `res/formulation.md` moves to `docs/` (public).
 - A live catalogue database, only if a curation UI is needed.
+- **MLflow: one shared server before M7** (decided 2026-12-18: separate until then).
+  - Core runs v2.16 on port 5000, while its own pixi env already has a 3.17 client. The package runs v3.18 on 5001.
+  - Upgrade core's server to 3.18: back up its store, run `mlflow db upgrade`, and add `--allowed-hosts`. Then point retargeting at it, so retargeting runs and M7 tracking runs can be linked.
+  - The package's own MLflow service stays behind an optional compose profile for standalone users.
+- Core as a whole has no licence file; the package is Apache-2.0 on its own.
 - Robots beyond the G1 (holosoma also has the H1 and T1).
