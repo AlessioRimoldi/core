@@ -124,8 +124,9 @@ Only what M2–M4 need. The data-engine parts come in M6.
      - `python=` starts SLURM tasks inside the `.sif` instead of the submitting Python.
    - [x] ~~Tests (chunking; 2 local tasks in 2 processes) and `scripts/smoke_jobs.py`~~ (2026-12-16). Host and dev container write identical files.
    - [ ] **(user)** → verify on Euler: `scripts/smoke_jobs.py --backend slurm`, native and with `--python "apptainer exec …"`, writes the same files as locally (`docs/euler.md`).
-6. [ ] **CI** (GitHub Actions): ruff, pytest (CPU), wheel build.
-   - → verify: green on the first M1 PR.
+6. [x] ~~**CI** (`.github/workflows/ci.yml`): lint, tests, wheel build, and a clean install of the wheel without extras that runs the CLI~~ (2026-12-16)
+   - Checked locally: the same steps pass. The wheel carries `LICENSE` and `NOTICE`, and installs from PyPI dependencies into a clean venv with no extra.
+   - [ ] → verify: green on the first PR, once the stack is pushed.
 
 ## M2 — Formats, baseline and evaluation on OMOMO
 
