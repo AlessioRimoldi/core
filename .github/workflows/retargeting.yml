@@ -1,0 +1,41 @@
+name: retargeting
+
+# Runs only for the retargeting package (src/common/retargeting), which has its own pixi workspace;
+# the rest of core (ROS, Isaac Lab) is not built here.
+on:
+  push:
+    branches: [main]
+    paths:
+      - src/common/retargeting/**
+      - .github/workflows/retargeting.yml
+  pull_request:
+    paths:
+      - src/common/retargeting/**
+      - .github/workflows/retargeting.yml
+
+defaults:
+  run:
+    working-directory: src/common/retargeting
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.81.0   # the version that wrote pixi.lock
+          manifest-path: src/common/retargeting/pyproject.toml
+          locked: true
+          cache: true
+      - name: Lint
+        run: pixi run lint
+      - name: Test
+        run: pixi run test
+      - name: Build the wheel
+        run: pixi run build-wheel
+      - name: Install the wheel without extras and run the CLI
+        run: |
+          python3 -m venv /tmp/wheel-venv
+          /tmp/wheel-venv/bin/pip install dist/*.whl
+          /tmp/wheel-venv/bin/mhe-retarget --help
