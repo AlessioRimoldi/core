@@ -1,0 +1,7 @@
+# The dev image copies only the environment files (docker/Dockerfile); everything else is mounted.
+*
+!pyproject.toml
+!pixi.lock
+!README.md
+!LICENSE
+!NOTICE

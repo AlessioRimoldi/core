@@ -1,0 +1,77 @@
+# Dev stack: ./docker.sh start | enter | stop | build | baseline <cmd>
+# Containers run as the host user (HOST_UID/HOST_GID, exported by docker.sh), so files they write
+# in the mounted folders belong to you.
+name: mhe-retarget
+
+x-host-user: &host-user
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+
+services:
+  dev:
+    <<: *host-user
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: mhe-retarget/dev:latest
+    volumes:
+      - ../src:/workspace/mhe-retarget/src
+      - ../tests:/workspace/mhe-retarget/tests
+      - ../scripts:/workspace/mhe-retarget/scripts
+      - ../data:/workspace/mhe-retarget/data
+      - ../runs:/workspace/mhe-retarget/runs
+    environment:
+      - HOME=/tmp
+      - PYTEST_ADDOPTS=-o cache_dir=/tmp/pytest_cache   # the workdir in the image is read-only for you
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all   # "graphics" gives EGL for MuJoCo rendering
+    ports:
+      - "${VISER_PORT:-8081}:8080"       # viser
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    depends_on:
+      - mlflow
+    stdin_open: true
+    tty: true
+
+  mlflow:
+    <<: *host-user
+    image: ghcr.io/mlflow/mlflow:v3.18.1
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts
+      --allowed-hosts mlflow:5000,localhost:${MLFLOW_PORT:-5001},127.0.0.1:${MLFLOW_PORT:-5001}
+    environment:
+      - HOME=/tmp
+    volumes:
+      - ./data/mlflow:/mlflow
+    ports:
+      - "${MLFLOW_PORT:-5001}:5000"      # 5000 is often taken (e.g. another project's MLflow)
+    restart: unless-stopped
+
+  # OmniRetarget (holosoma), the comparison baseline: scripts/fetch_holosoma.sh first.
+  # CPU only; the source is mounted, so the image holds only the dependencies.
+  baseline:
+    <<: *host-user
+    profiles: [baseline]
+    build:
+      context: ../thirdparty/holosoma/src/holosoma_retargeting
+      dockerfile: ../../../../docker/retargeting.Dockerfile
+    image: mhe-retarget/holosoma-baseline:latest
+    volumes:
+      # The editable install inside the image points at this exact path.
+      - ../thirdparty/holosoma/src/holosoma_retargeting/holosoma_retargeting:/workspace/holosoma_retargeting/holosoma_retargeting
+      - ../data:/workspace/data
+      - ../runs:/workspace/runs
+    environment:
+      - HOME=/tmp
+    ports:
+      - "${BASELINE_VISER_PORT:-8082}:8080"   # viser (--retargeter.visualize)
+    stdin_open: true
+    tty: true

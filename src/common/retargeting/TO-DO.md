@@ -95,11 +95,21 @@ Only what M2–M4 need. The data-engine parts come in M6.
    - Empty modules, and a `tyro` CLI with every command as a stub that exits with its TO-DO item.
    - Tests: `--help` lists the commands, and importing every module of the core loads no extra (mlflow, viser, submitit).
    - Checked: `pixi run mhe-retarget --help` lists the commands, and `pixi run test` passes.
-3. [ ] **Docker** in `docker/`, with a `docker.sh` (start, stop, enter, build) as in core.
-   - `dev`: CUDA base, pixi, EGL for MuJoCo rendering, source bind-mounted.
-   - `mlflow`: a pinned, current MLflow server, with a SQLite backend and artifacts on a volume (`docker/data/mlruns`, as in core).
-   - `baseline`: the existing holosoma service, moved out of the root `docker-compose.yml`.
-   - → verify: after `./docker.sh start`, the MLflow UI is up on port 5000, `mhe-retarget --help` runs in `dev`, and MuJoCo renders a frame headless.
+3. [x] ~~**Docker** in `docker/`, with `docker.sh` (start, stop, enter, build, run, baseline)~~ (2026-12-16)
+   - `dev`: Ubuntu 24.04 with the pixi env (1.7 GB image), EGL and OSMesa.
+     - No CUDA base: GPU libraries come with the Python wheels, the driver from the host.
+     - src, tests, scripts, data and runs are bind-mounted.
+     - `.dockerignore` sends only the env files to the build.
+   - `mlflow`: v3.18.1, with a SQLite backend and artifacts in `docker/data/mlflow`.
+     - The UI is on port 5001, because 5000 is core's MLflow.
+     - MLflow 3 rejects the `mlflow:5000` Host header unless `--allowed-hosts` lists it.
+   - `baseline`: the holosoma service, moved from the root `docker-compose.yml` (profile `baseline`, viser on 8082).
+   - All containers run as the host user, so the files they write belong to you.
+   - Checked:
+     - the MLflow UI answers on 5001;
+     - in `dev`: `mhe-retarget --help` runs, `pytest` passes, MuJoCo renders a frame with EGL on the GPU, and a run logs to MLflow;
+     - the baseline retargets `sub3_largebox_003` into `runs/` as the host user, with the same result as before.
+   - The old image `data-engine/holosoma-retargeting:dev` (2.2 GB) is no longer used; remove it with `docker rmi` if you like.
 4. [ ] **Euler.**
    - Build the `.sif` from the dev image (`apptainer build … docker-daemon://…`, or from a registry).
    - Check the GPU with `--nv`.
