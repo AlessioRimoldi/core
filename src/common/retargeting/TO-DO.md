@@ -1,0 +1,281 @@
+# TO-DO
+
+Each step: **do** → **verify**. `- [ ]` is open; `- [x] ~~done~~` is done, with the date.
+
+**Goal:** an open-source package that retargets human motion (mocap or monocular video) to humanoids, using the constrained moving-horizon estimator (MHE) in `res/formulation.md`. Around it, a data engine runs it over thousands of internet videos, on a local GPU workstation and on ETH Euler (SLURM).
+
+**Priority:** M0 → M1 → M2 → M3 → M4 is the paper path. M5 and M6 can start once the measurement format (M2.1) is frozen. M4.3 needs M5.1. M8 comes after the paper.
+
+**Notes:**
+
+- Design notes are in `docs/`. Private material stays in `res/` (gitignored): the formulation until the paper is out, and literature notes.
+- Branches go through Graphite with trunk `main`: one stack per milestone and one small PR per item group (`gt create`, `gt submit`).
+- The package is `mhe-retarget`: import name `mhe_retarget`, CLI `mhe-retarget`.
+- holosoma paths below are relative to `thirdparty/holosoma/src/holosoma_retargeting/holosoma_retargeting/`.
+
+**Infrastructure (decided 2026-12-16):**
+
+- **Deliverable:** a PyPI package with a CLI.
+  - The core is CPU-only: the MHE retargeter, formats, metrics and viewers.
+  - Commands: `retarget`, `eval`, `viz`, `render`, `reconstruct`, `data …`, `report`.
+  - Extras: `[viz]`, `[track]` (MLflow) and `[data]` (catalogue, fetch, SLURM). The core never imports MLflow.
+- **Dev mode:** Docker compose with three services:
+  - `dev`: CUDA image, source bind-mounted;
+  - `mlflow`;
+  - `baseline`: the holosoma OmniRetarget container.
+  - On Euler the same image runs as an Apptainer `.sif`. It is a single file, so the pixi env doesn't use up the file-count quota.
+- **Environments:** pixi.
+  - The core lives in `default`.
+  - Each reconstruction backend gets its own `recon-<name>` env, because backends pin different torch/CUDA versions.
+  - The core runs a backend as a subprocess in its env and reads its output file. A backend needs its own container only if its system dependencies clash.
+- **Jobs:** `submitit` runs the same stage code in a local process pool or as a SLURM job array. Each stage declares its resources: the MHE runs on CPU nodes, reconstruction on GPU nodes.
+- **No database server:**
+  - **Catalogue:** Parquet tables queried with DuckDB.
+    - `videos.parquet`: source, ID, URL, uploader, licence, fetch date, sha256, fps, resolution and a takedown flag. The released motions need this provenance.
+    - `clips.parquet`: clip boundaries and filter scores.
+  - **Outputs:** written to `runs/<stage>/<config_hash>/`, so a stage skips finished clips and resumes after a crash.
+  - **Status:** read from the output files. Jobs never write to a shared table.
+  - Postgres only if a live, multi-user catalogue is ever needed (e.g. a curation UI).
+- **MLflow:** for experiments, not for per-clip records.
+  - One run per method × config × dataset split. It logs:
+    - the config;
+    - aggregate metrics;
+    - the per-clip metrics table (Parquet artifact);
+    - renders of the best, median and worst clips;
+    - plots.
+  - A data-processing run lives in the catalogue and gets one summary run.
+  - Workers never talk to MLflow. `report` reads the outputs and logs them, locally or after an rsync from Euler.
+- **Visualization:**
+  - viser for interactive viewing (holosoma's `viser_player.py`);
+  - MuJoCo offscreen (EGL) mp4 renders for MLflow and batch checks.
+
+## M0 — Repository bootstrap
+
+- [x] ~~OmniRetarget baseline container (`docker/retargeting.Dockerfile`, `docker-compose.yml`), with the MuJoCo joint-type fix in the submodule~~ (2026-11-06)
+- [x] ~~Method formulation (`res/formulation.md`)~~ (2026-12-16)
+- [x] ~~Empty root commit on `main`; Graphite initialized with trunk `main`~~ (2026-12-16; not pushed)
+
+1. [x] ~~**holosoma is not part of the repo**: it is only the comparison baseline~~ (2026-12-16)
+   - The submodule is removed from the index. `scripts/fetch_holosoma.sh` clones upstream at `4ffe247` into `thirdparty/holosoma` (gitignored) and applies `patches/holosoma/0001-mujoco-joint-type-ints.patch`, the MuJoCo joint-type fix.
+   - The existing local checkout keeps the fix as commit `19bd57b`; the script leaves an existing checkout alone.
+   - Checked: a fresh fetch plus the patch gives the same tree as `19bd57b`.
+2. [x] ~~**`.gitignore`**: `data/`, `runs/`, `mlruns/`, `docker/data/`, `res/`, `thirdparty/`, `.pixi/` and the caches~~ (2026-12-16)
+3. [ ] **Data.** Move OMOMO out of the submodule (`demo_data/OMOMO_new`: 4421 `.pt`, 1.9 GB, InterMimic's processed version) to `data/omomo/`.
+   - A fetch script downloads it from the link in holosoma's README.
+   - The compose service already mounts `./data`.
+   - → verify: the baseline container retargets `sub3_largebox_003` from `data/omomo/`.
+4. **Name and licence.**
+   - [x] ~~Name `mhe-retarget` (free on PyPI)~~ (2026-12-16). **(user)** Rename the GitHub repo, then `git remote set-url origin …`.
+   - [x] ~~`LICENSE` (Apache-2.0, as holosoma) and `NOTICE` (credits holosoma)~~ (2026-12-16)
+   - [ ] The copyright holder for `NOTICE` and the package metadata (see Open decisions).
+5. [ ] **Tooling:** ruff, pre-commit (as in core), pytest.
+6. [ ] **(user)** Push `main`, then land M0 as a Graphite stack.
+
+- → verify: a fresh clone builds the containers, `pre-commit run --all-files` passes, and `gt log` shows the stack.
+
+## M1 — Dev infrastructure (minimal)
+
+Only what M2–M4 need. The data-engine parts come in M6.
+
+1. [ ] **pixi workspace** in `pyproject.toml`: PEP 621 metadata, a build backend for the wheel, pixi for the envs.
+   - Env `default`: numpy, scipy, casadi, pin, mujoco, trimesh, tyro, pytest.
+   - Features: `track` (mlflow), `viz` (viser).
+   - → verify: `pixi install --frozen` works on the workstation and on Euler.
+2. [ ] **Package skeleton** `src/mhe_retarget/`: `io/`, `robots/`, `mhe/`, `contacts/`, `eval/`, `recon/`, `data/`, `viz/`, `track/`, `cli.py`.
+   - Empty modules, and a `tyro` CLI with every command as a stub.
+   - → verify: `pixi run mhe-retarget --help` lists the commands.
+3. [ ] **Docker** in `docker/`, with a `docker.sh` (start, stop, enter, build) as in core.
+   - `dev`: CUDA base, pixi, EGL for MuJoCo rendering, source bind-mounted.
+   - `mlflow`: a pinned, current MLflow server, with a SQLite backend and artifacts on a volume (`docker/data/mlruns`, as in core).
+   - `baseline`: the existing holosoma service, moved out of the root `docker-compose.yml`.
+   - → verify: after `./docker.sh start`, the MLflow UI is up on port 5000, `mhe-retarget --help` runs in `dev`, and MuJoCo renders a frame headless.
+4. [ ] **Euler.**
+   - Build the `.sif` from the dev image (`apptainer build … docker-daemon://…`, or from a registry).
+   - Check the GPU with `--nv`.
+   - Write the scratch limits (file count, purge period) in `docs/euler.md`.
+   - → verify: `mhe-retarget --help` runs in the `.sif` on a compute node.
+5. [ ] **Executor:** a `submitit` wrapper.
+   - `local`: a process pool. `slurm`: a job array, one task per chunk of clips.
+   - Resources per stage come from the config.
+   - → verify: a 2-task array on Euler and the same call run locally write identical outputs.
+6. [ ] **CI** (GitHub Actions): ruff, pytest (CPU), wheel build.
+   - → verify: green on the first M1 PR.
+
+## M2 — Formats, baseline and evaluation on OMOMO
+
+1. [ ] **Measurement format v1** (`io/measurement.py`): one `.npz` per clip, with a `schema_version`.
+   - It is the interface between reconstruction and retargeting, so freeze it before M5 and M6.
+   - Contents:
+     - **human:** joint positions (T, J, 3) in a z-up world frame, joint names, and a confidence or covariance per joint (the $R_{t,i}$ of the MHE);
+     - **objects:** mesh reference, poses (T, 7) and pose covariance;
+     - **scene:** ground plane or terrain mesh;
+     - **camera:** intrinsics and per-frame extrinsics (video only);
+     - **contact segments:** body, object, $t^{on}$, $t^{off}$, anchor in the object frame, covariance;
+     - **provenance:** source clip, backends and their versions, config hash.
+   - Body-model parameters (betas) never go into anything released.
+   - → verify: a write–read round trip in a unit test.
+2. [ ] **Converters** from OMOMO `.pt`, AMASS SMPL-X and LAFAN to the measurement format.
+   - Reuse holosoma's loaders: `src/utils.py` (`load_intermimic_data`, `load_object_data`) and `data_utils/`.
+   - Clean mocap gets a fixed small covariance.
+   - → verify: the joints match holosoma's `load_motion_data` (`examples/robot_retarget.py`) on 5 OMOMO clips.
+3. [ ] **Robot motion format:** holosoma-compatible `.npz` plus our own keys.
+   - Holosoma keys:
+     - `qpos` (T, 36): base position, base quaternion, 29 joints. It is (T, 43) when the object's free joint is appended.
+     - `human_joints` and `fps`.
+   - Our keys: object poses, contact segments, residuals, solver stats.
+   - holosoma's `evaluation/eval_retargeting.py`, `viser_player.py` and `data_conversion/convert_data_format_mj.py` (RL training format) then work unchanged.
+   - → verify: `viser_player.py` plays a file we wrote.
+4. [ ] **Baseline:** OmniRetarget on all of OMOMO, robot-only and object interaction, with `examples/parallel_robot_retarget.py` in the `baseline` container.
+   - Record the infeasible clips: HOI-Retarget reports OmniRetarget infeasible on 9.6 % of OMOMO clips.
+   - → verify: the numbers match the OmniRetarget paper's OMOMO results within noise.
+5. [ ] **Metrics** (`eval/`), one row per clip in a Parquet table.
+   - holosoma's metrics, ported or called:
+     - penetration duration and maximum depth (`evaluate_penetration`);
+     - foot sliding (`detect_foot_sliding`);
+     - contact preservation (`evaluate_contact_precision`).
+   - New metrics:
+     - contact gap (HOI-Retarget: the distance from the robot contact point to the object anchor);
+     - jerk;
+     - joint and velocity limit violations;
+     - solve time per frame;
+     - failure rate.
+   - → verify: our port gives the same numbers as `eval_retargeting.py` on the baseline results.
+6. [ ] **Report and renders.**
+   - `mhe-retarget report` logs a run to MLflow: config, git SHA, aggregates, the per-clip table and renders.
+   - `mhe-retarget render` writes an mp4: the robot, the object and the source skeleton overlaid.
+   - → verify: the baseline run appears in the MLflow UI with its renders.
+
+## M3 — MHE retargeter (`src/mhe_retarget/mhe/`)
+
+It follows `res/formulation.md`. The G1 (29 DoF) comes first.
+
+1. [ ] **Solver check first:** Pinocchio + CasADi + IPOPT. This is HOI-Retarget's stack: exact derivatives, sparse, hard constraints.
+   - Check that `pinocchio.casadi` ships in the PyPI `pin` wheel, because the PyPI package needs it. If it doesn't, write our own CasADi forward kinematics from the URDF (a tree of revolute joints).
+   - Write the problem stage-wise (one stage per frame), so acados or Aligator can replace IPOPT if speed demands it.
+   - → verify: CasADi FK matches MuJoCo (holosoma `models/g1/g1_29dof.xml`) to 1e-9 on 1000 random configurations.
+2. [ ] **Robot spec** (`robots/g1.yaml`):
+   - the URDF;
+   - the keypoint map, from human joint to robot link plus an offset (start from holosoma's `joints_mapping` in `config_types/data_type.py`);
+   - collision capsules (start from `models/g1/g1_29dof_spherehand.urdf`);
+   - limits.
+3. [ ] **Measurement model.**
+   - Build an interaction mesh per frame by Delaunay on the source points, reusing `create_interaction_mesh` and `calculate_laplacian_matrix` from holosoma `src/utils.py`.
+   - The Laplacian is linear in the points, so $h(q) = L_t P(q_t)$ is nonlinear only through FK.
+   - Robust loss $\rho$: Huber or pseudo-Huber.
+4. [ ] **Process model:** constant acceleration with jerk noise $Q_t$; the base integrates on SE(3).
+   - → verify: with no measurements, the smoother returns a constant-acceleration trajectory.
+5. [ ] **Constraints:**
+   - joint and velocity limits;
+   - stance feet, with stance detected as in holosoma `extract_foot_sticking_sequence_velocity`;
+   - non-penetration: capsules vs. the ground plane, and capsules vs. an object SDF grid through `casadi.interpolant`;
+   - contact anchors:
+     - segments come from proximity, as in holosoma `detect_demo_contact`;
+     - the anchor is the segment mean in the object frame, as in HOI-Retarget.
+6. [ ] **Full-information smoother** (H = T) first. It is the simplest case and the reference for the windowed solver.
+   - → verify: on 20 OMOMO clips it beats the baseline on penetration and contact gap, with no infeasible clip.
+7. [ ] **Windowed MHE:** window H, stride s, warm start, and an arrival cost. Use a fixed P first, then the reduced Hessian.
+   - → verify: with a large H the output matches the smoother, and with P → 0 it reproduces HOI-Retarget's pinning.
+8. [ ] **Tests:** FK, Laplacian, process model, and a 30-frame solve (CPU, under 1 min in CI).
+
+- → verify: all of OMOMO, with metrics and time per frame logged to MLflow next to the baseline.
+
+## M4 — Noise-robustness benchmark
+
+1. [ ] **Synthetic noise on OMOMO** (`eval/noise.py`), seeded, at levels from clean to video-like:
+   - jitter;
+   - slow drift;
+   - depth-scale error;
+   - occlusion dropouts ($R \to \infty$);
+   - object-pose noise;
+   - contact flicker.
+   - After M5, fit the levels to real estimator residuals on the M4.3 dataset.
+2. [ ] **Metrics:** error against the retarget of the clean input (joint RMSE, keypoint error, contact gap, contact timing), plus the M2.5 metrics.
+   - Baselines:
+     - per-frame OmniRetarget;
+     - OmniRetarget on a filtered input (Savitzky–Golay or a Kalman smoother).
+3. [ ] **(user)** **Video dataset with ground truth.**
+   - Candidates:
+     - EMDB (human, in the wild);
+     - BEHAVE and InterCap (human + object);
+     - RICH or SLOPER4D (human + scene).
+   - Check the licences. Running it needs M5.1.
+4. [ ] **Ablations:**
+   - H, s, Q, R and ρ;
+   - hard vs. soft anchors;
+   - the optional temporal Laplacian (with filtered targets).
+
+- → verify: the MHE beats both baselines at every noise level, and on the M4.3 dataset.
+
+## M5 — Reconstruction front end (`src/mhe_retarget/recon/`, modular)
+
+Each backend:
+
+- runs in its own pixi env (`recon-<name>`);
+- is registered through an entry point;
+- writes measurement-format pieces with confidences.
+
+The user downloads the model weights and SMPL-X; they are never shipped. `mhe-retarget recon setup <name>` says where to get them.
+
+1. [ ] **Interfaces:**
+   - `HumanReconstructor`: world-grounded body, joints and confidences;
+   - `SceneReconstructor`: camera, metric depth, ground and terrain;
+   - `ObjectReconstructor`: mesh plus a 6-DoF track;
+   - `ContactEstimator`: segments and anchors, with covariance.
+   - A merge step builds one measurement file from these.
+2. [ ] **First backends** (check the state of the art when starting):
+   - world-grounded human mesh recovery (GVHMR, WHAM or newer);
+   - camera and depth (MegaSaM or VGGT class);
+   - object mesh from images, plus FoundationPose tracking.
+3. [ ] **Confidences:** from keypoint scores, visibility, or the spread across backends or test-time augmentations. They feed $R_{t,i}$.
+
+- → verify: MPJPE / W-MPJPE and object-pose error on the M4.3 dataset; swapping one backend needs no change to the core.
+
+## M6 — Data engine for internet videos (`src/mhe_retarget/data/`)
+
+1. [ ] **Catalogue:** the schema (`videos.parquet`, `clips.parquet`) and DuckDB queries (`mhe-retarget data query`).
+2. [ ] **Fetch** from a search query or an ID list, rate-limited, recording licence and provenance. Raw videos stay private.
+3. [ ] **Split and filter:** shot detection, then filters for a single person, full body visible, camera motion, duration and resolution.
+4. [ ] **Stages:** reconstruct → contacts → retarget → eval.
+   - Each is idempotent on `runs/<stage>/<config_hash>/`, with outputs packed in shards.
+   - Failures are logged per clip, with the traceback.
+5. [ ] **Status and resume:** `mhe-retarget data status` merges the per-clip results into the catalogue.
+6. [ ] **Takedown list:** a clip on it is dropped from every export.
+
+- → verify: 100 videos end to end on the workstation. Then 1000 clips on Euler, killed halfway and resumed, with no clip done twice.
+
+## M7 — Downstream validation
+
+1. [ ] **Physics proxy** (cheap, on every clip): MuJoCo inverse dynamics along the reference. Measure the residual wrench on the floating base, and check the ZMP stays inside the support polygon.
+2. [ ] **RL tracking:** holosoma whole-body tracking (IsaacSim, `thirdparty/holosoma/demo_scripts/demo_omomo_wb_tracking.sh`) on baseline and MHE references, with the same clips and the same budget.
+
+- → verify: tracking success rate and MPJPE, baseline vs. MHE, logged to MLflow.
+
+## M8 — Release
+
+1. [ ] **PyPI:** wheels built on a tag and published through trusted publishing, with extras `[viz]`, `[track]` and `[data]`.
+2. [ ] **Images and docs:**
+   - images on GHCR (dev image and the Apptainer recipe);
+   - docs: install, CLI, formats, adding a backend, adding a robot;
+   - `CITATION.cff`.
+3. [ ] **Dataset** on the Hugging Face Hub.
+   - It includes:
+     - robot qpos;
+     - object poses;
+     - contact segments;
+     - the video-ID manifest (IDs, timestamps, licences);
+     - config hashes;
+     - the code version.
+   - No videos and no human body parameters.
+4. [ ] **(user)** Check the dataset release with ETH legal / data protection first.
+
+- → verify: on a clean machine, `pip install mhe-retarget` works, `mhe-retarget retarget` runs on a demo clip, and a clip from the downloaded dataset plays in viser.
+
+## Open decisions
+
+- M0.4: the copyright holder (you, or ETH Zurich if the work is done under ETH employment).
+- When the repo goes public: before or after the paper.
+- M4.3: the video dataset with ground truth.
+- M3.1: the solver at scale (IPOPT vs. acados vs. Aligator), once there are timings.
+- Whether `res/formulation.md` moves to `docs/` (public).
+- A live catalogue database, only if a curation UI is needed.
+- Robots beyond the G1 (holosoma also has the H1 and T1).
