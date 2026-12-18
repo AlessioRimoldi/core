@@ -29,6 +29,7 @@ Data and baselines are not in git:
 ```bash
 pixi run fetch-omomo     # OMOMO (InterMimic's processed version, 0.9 GB download) into data/omomo/
 pixi run fetch-holosoma  # holosoma / OmniRetarget, the comparison baseline, into thirdparty/holosoma/
+pixi run fetch-soma-retargeter  # NVIDIA soma-retargeter, a second baseline, into thirdparty/soma-retargeter/
 ```
 
 ## Licence
