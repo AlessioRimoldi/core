@@ -1,0 +1,25 @@
+holosoma_retargeting: compare MuJoCo joint types as ints.
+
+On newer MuJoCo (e.g. 3.17), `np.int32 in (mjtJoint, ...)` is always False, so the
+joint block of the qdot-to-qvel map stayed zero and every joint was frozen.
+scripts/fetch_holosoma.sh applies this on top of upstream 4ffe24712297a48709032d6f3211b487f81c8566.
+Apache-2.0, as holosoma (see NOTICE).
+
+diff --git a/src/holosoma_retargeting/holosoma_retargeting/src/interaction_mesh_retargeter.py b/src/holosoma_retargeting/holosoma_retargeting/src/interaction_mesh_retargeter.py
+index 6abb5ff..1209268 100644
+--- a/src/holosoma_retargeting/holosoma_retargeting/src/interaction_mesh_retargeter.py
++++ b/src/holosoma_retargeting/holosoma_retargeting/src/interaction_mesh_retargeter.py
+@@ -1247,8 +1247,11 @@ class InteractionMeshRetargeter:
+ 
+         # ---- remaining hinge/slide joints: v = qdot ----
+         for j in range(1, self.robot_model.njnt):
+-            jt = self.robot_model.jnt_type[j]
+-            if jt in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE):
++            # Compare as plain ints: jnt_type is np.int32, and `np.int32 in (mjtJoint, ...)`
++            # calls the pybind enum's __eq__, which returns False on newer MuJoCo (e.g. 3.17).
++            # That silently zeroed the joint block of T and froze all joints in the optimization.
++            jt = int(self.robot_model.jnt_type[j])
++            if jt in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)):
+                 qa = self.robot_model.jnt_qposadr[j]
+                 da = self.robot_model.jnt_dofadr[j]
+                 T[da, qa] = 1.0

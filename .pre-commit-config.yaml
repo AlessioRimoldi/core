@@ -4,7 +4,9 @@ repos:
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
+        exclude: ^src/common/retargeting/patches/   # blank context lines in a diff are a single space
       - id: end-of-file-fixer
+        exclude: ^src/common/retargeting/patches/
       - id: check-yaml
         args: ['--unsafe']
       - id: check-xml

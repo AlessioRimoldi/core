@@ -1,0 +1,21 @@
+# Local data, outputs and experiment tracking
+/data/
+/runs/
+/mlruns/
+/docker/data/
+
+# Private notes (literature, drafts)
+/res/
+
+# Third-party code fetched by scripts/ (comparison baselines only)
+/thirdparty/
+
+# Environments, builds and caches
+.pixi/
+.venv/
+/dist/
+/build/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
